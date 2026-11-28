@@ -11,10 +11,10 @@
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
         import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-        import { getFirestore, collection, getDocs, addDoc, setDoc, deleteDoc, updateDoc, doc, onSnapshot, query, where, getDoc, limit, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+        import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, getDocs, addDoc, setDoc, deleteDoc, updateDoc, doc, onSnapshot, query, where, getDoc, limit, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
         const firebaseConfig = {
-          apiKey: "AIzaSyDn-rNJ2ak3I0DdfzTZmXKJePDdgxhfyIY",
+          apiKey: "AIzaSyDn-rNJ2ak3I0DdfzTZmXKjePDdgxhfyIY",
           authDomain: "n2la-642d3.firebaseapp.com",
           projectId: "n2la-642d3",
           storageBucket: "n2la-642d3.firebasestorage.app",
@@ -25,15 +25,25 @@
 
         const app = initializeApp(firebaseConfig);
         const auth = getAuth(app);
-        const db = getFirestore(app);
+        let db;
+        try {
+            db = initializeFirestore(app, {
+                localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+            });
+        } catch (e) {
+            db = getFirestore(app);
+        }
 
         window.db = db;
         window.auth = auth;
         window.firebaseModules = { collection, getDocs, addDoc, setDoc, deleteDoc, updateDoc, doc, onSnapshot, query, where, getDoc, limit, serverTimestamp };
+        window.firebaseAuthReady = false;
 
         signInAnonymously(auth).then(() => {
+            window.firebaseAuthReady = true;
             window.dispatchEvent(new Event('firebase-ready'));
         }).catch(() => {
+            window.firebaseAuthReady = true;
             window.dispatchEvent(new Event('firebase-ready'));
         });
     </script>
@@ -168,6 +178,19 @@
             color: #0f172a; padding: 35px; font-family: 'Segoe UI', Tahoma, sans-serif; direction: rtl; border-radius: 16px;
             box-shadow: 0 10px 30px rgba(0,0,0,0.15);
         }
+
+        @media print {
+            body * { visibility: hidden !important; }
+            #invoiceExportTemplate, #invoiceExportTemplate * { visibility: visible !important; }
+            #invoiceExportTemplate {
+                position: static !important;
+                width: 100% !important;
+                max-width: 100% !important;
+                box-shadow: none !important;
+                margin: 0 !important;
+                padding: 20px !important;
+            }
+        }
     </style>
 </head>
 <body data-theme="3d-vibrant">
@@ -178,10 +201,10 @@
             <div style="font-size:36px; margin-bottom:10px;">👑</div>
             <h2 style="color:var(--primary-blue); font-size:18px; margin-bottom:8px;">لوحة تحكم مدير النظام (Admin Only)</h2>
             <p style="font-size:12px; color:var(--secondary-text); margin-bottom:16px;">هذه الصفحة مخصصة لمديري الشركات حصرياً:</p>
-            <input type="tel" id="authPhoneInput" class="calc-input" placeholder="📱 رقم الهاتف المسجل للـ Admin..." style="text-align:center;">
-            <input type="password" id="authPinInput" class="calc-input" placeholder="🔑 كلمة السر / رمز PIN..." style="text-align:center;">
-            <button onclick="verifyAdminLogin()" class="submit-btn" style="width:100%; padding:12px; margin-top:6px;">دخول مدير النظام 🚀</button>
-            <button onclick="goToIndexPage()" style="background:transparent; border:none; color:var(--secondary-text); font-size:11px; margin-top:10px; cursor:pointer; text-decoration:underline;">العودة للرئيسية</button>
+            <input type="tel" id="authPhoneInput" class="calc-input" placeholder="📱 رقم الهاتف أو اسم الـ Admin..." style="text-align:center;" onkeypress="if(event.key==='Enter') verifyAdminLogin()">
+            <input type="password" id="authPinInput" class="calc-input" placeholder="🔑 كلمة السر / رمز PIN..." style="text-align:center;" onkeypress="if(event.key==='Enter') verifyAdminLogin()">
+            <button type="button" onclick="verifyAdminLogin()" class="submit-btn" style="width:100%; padding:12px; margin-top:6px;">دخول مدير النظام 🚀</button>
+            <button type="button" onclick="goToIndexPage()" style="background:transparent; border:none; color:var(--secondary-text); font-size:11px; margin-top:10px; cursor:pointer; text-decoration:underline;">العودة للرئيسية</button>
             <div id="authErrorMsg" style="color:var(--danger-color); font-size:11px; margin-top:10px; font-weight:bold;"></div>
         </div>
     </div>
@@ -200,8 +223,8 @@
         </div>
 
         <div class="header-actions-group">
-            <button onclick="goToIndexPage()" class="nav-btn-header" style="background:var(--primary-gradient); color:#fff;">🏠 لوحة التحكم الرئيسية</button>
-            <button onclick="logoutAdminSession()" class="nav-btn-header" style="border-color: var(--danger-color); color: var(--danger-color);">🔒 قفل</button>
+            <button type="button" onclick="goToIndexPage()" class="nav-btn-header" style="background:var(--primary-gradient); color:#fff;">🏠 لوحة التحكم الرئيسية</button>
+            <button type="button" onclick="logoutAdminSession()" class="nav-btn-header" style="border-color: var(--danger-color); color: var(--danger-color);">🔒 قفل</button>
             <div class="theme-circles-bar">
                 <div class="theme-circle" style="background:#ffffff;" onclick="setTheme('light')" title="فاتح"></div>
                 <div class="theme-circle" style="background:#05050a;" onclick="setTheme('cyberpunk')" title="سايبربانك"></div>
@@ -256,17 +279,21 @@
                     <h3 style="font-size: 13.5px; font-weight: bold; color: var(--warning-color); margin-bottom: 10px;">➕ تجميع عدة شحنات في فاتورة واحدة للشركة:</h3>
                     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-bottom: 10px;">
                         <input type="text" id="conClientName" class="calc-input" placeholder="اسم العميل أو الشركة..." style="margin-bottom:0;">
+                        <input type="tel" id="conClientPhone" class="calc-input" placeholder="📱 هاتف العميل للواتساب (اختياري)..." style="margin-bottom:0;">
                         <input type="text" id="conNotes" class="calc-input" placeholder="ملاحظات الشروط أو السداد..." style="margin-bottom:0;">
                     </div>
                     
                     <div style="margin: 12px 0;">
-                        <label style="font-size: 11.5px; font-weight: bold; display: block; margin-bottom: 6px; color: var(--primary-blue);">اختر الشحنات غير المفوترة:</label>
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
+                            <label style="font-size: 11.5px; font-weight: bold; color: var(--primary-blue);">اختر الشحنات غير المفوترة:</label>
+                            <span id="conSelectedSummary" style="font-size: 11.5px; font-weight: bold; color: var(--warning-color);">المحدد: 0 شحنة | الإجمالي: 0 ج.م</span>
+                        </div>
                         <div id="conShipmentsCheckboxes" style="max-height: 180px; overflow-y: auto; border: 1px solid var(--border-color); padding: 10px; border-radius: 8px; background: rgba(0,0,0,0.2);">
                             <span style="font-size: 11px; color: var(--secondary-text);">لا توجد شحنات متاحة للتجميع.</span>
                         </div>
                     </div>
 
-                    <button onclick="saveConsolidatedInvoice()" class="submit-btn" style="background: var(--warning-color); width: 100%; padding: 10px;">إصدار وحفظ الفاتورة المجمعة 🚀</button>
+                    <button type="button" onclick="saveConsolidatedInvoice()" class="submit-btn" style="background: var(--warning-color); width: 100%; padding: 10px;">إصدار وحفظ الفاتورة المجمعة 🚀</button>
                 </div>
 
                 <h4 style="font-size: 14px; color: var(--primary-blue); margin-bottom: 8px;">سجل الفواتير المجمعة للشركة:</h4>
@@ -294,9 +321,9 @@
 
     <!-- شريط التنقل السفلي -->
     <nav class="bottom-nav-bar" id="bottom-navbar">
-        <button class="nav-item-btn active" onclick="switchSection('monitoring', this)"><span class="icon">🚚</span><span>مراقبة الشحنات</span></button>
-        <button class="nav-item-btn" onclick="switchSection('consolidated', this)"><span class="icon">📑</span><span>الفواتير المجمعة</span></button>
-        <button class="nav-item-btn" onclick="goToIndexPage()"><span class="icon">🏠</span><span>الرئيسية</span></button>
+        <button type="button" class="nav-item-btn active" onclick="switchSection('monitoring', this)"><span class="icon">🚚</span><span>مراقبة الشحنات</span></button>
+        <button type="button" class="nav-item-btn" onclick="switchSection('consolidated', this)"><span class="icon">📑</span><span>الفواتير المجمعة</span></button>
+        <button type="button" class="nav-item-btn" onclick="goToIndexPage()"><span class="icon">🏠</span><span>الرئيسية</span></button>
     </nav>
 
     <!-- قالب الفاتورة المجمعة الخفي للتصدير -->
@@ -339,6 +366,34 @@
 
     <!-- السكريبت البرمجي الموحد مع العزل الصارم وتحسين قراءات فايربيس -->
     <script>
+        if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('sw.js').catch(() => {});
+            });
+        }
+
+        function escapeHTML(str) {
+            if (str === null || str === undefined) return '';
+            return String(str).replace(/[&<>'"]/g,
+                tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag] || tag)
+            );
+        }
+
+        function sanitizeMediaSrc(src) {
+            if (!src || typeof src !== 'string') return '';
+            const trimmed = src.trim();
+            if (trimmed.startsWith('data:image/') || trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+                return trimmed.replace(/'/g, "%27").replace(/"/g, "%22");
+            }
+            return '';
+        }
+
+        function sanitizeGpsCoords(gps) {
+            if (!gps) return '';
+            const str = String(gps).trim();
+            return /^-?\d+(\.\d+)?,\s*-?\d+(\.\d+)?$/.test(str) ? str.replace(/\s+/g, '') : '';
+        }
+
         // ==========================================
         // 🔌 جسر Capacitor Native للوحة الإدارة
         // ==========================================
@@ -347,7 +402,7 @@
 
             async init() {
                 if (!this.isNative()) return;
-                const { App, StatusBar, SplashScreen } = window.Capacitor.Plugins;
+                const { App, StatusBar, SplashScreen } = window.Capacitor.Plugins || {};
 
                 if (StatusBar) {
                     try {
@@ -372,7 +427,7 @@
             },
 
             async updateStatusBarTheme(theme) {
-                if (this.isNative() && window.Capacitor.Plugins.StatusBar) {
+                if (this.isNative() && window.Capacitor.Plugins?.StatusBar) {
                     try {
                         const { StatusBar } = window.Capacitor.Plugins;
                         if (theme === 'light') {
@@ -390,7 +445,7 @@
             },
 
             async vibrate(style = 'LIGHT') {
-                if (this.isNative() && window.Capacitor.Plugins.Haptics) {
+                if (this.isNative() && window.Capacitor.Plugins?.Haptics) {
                     try {
                         await window.Capacitor.Plugins.Haptics.impact({ style });
                         return;
@@ -424,14 +479,26 @@
         }
 
         window.addEventListener('beforeunload', () => { clearAllUnsubscribers(); });
-        window.addEventListener('firebase-ready', async () => { 
+
+        async function initAppBootstrap() {
+            const savedTheme = localStorage.getItem('na2la_world_theme');
+            if (savedTheme) {
+                document.body.setAttribute('data-theme', savedTheme);
+            }
             await CapacitorBridge.init();
             if (initialUserId) document.getElementById("authPhoneInput").value = initialUserId;
-            checkStoredSessionOrShowAuth(); 
-        });
+            checkStoredSessionOrShowAuth();
+        }
+
+        if (window.firebaseAuthReady) {
+            initAppBootstrap();
+        } else {
+            window.addEventListener('firebase-ready', initAppBootstrap);
+        }
 
         function checkStoredSessionOrShowAuth() {
-            if (initialUserId && isUserAdmin(initialRole, initialUserId)) {
+            const currentSession = JSON.parse(localStorage.getItem('na2la_active_session') || '{}');
+            if (currentSession.authenticatedAdmin === true && initialUserId && isUserAdmin(initialRole, initialUserId)) {
                 finalizeLogin({
                     id: initialUserId,
                     name: initialUserId,
@@ -446,6 +513,9 @@
         function logoutAdminSession() {
             CapacitorBridge.vibrate('MEDIUM');
             clearAllUnsubscribers();
+            const currentSession = JSON.parse(localStorage.getItem('na2la_active_session') || '{}');
+            currentSession.authenticatedAdmin = false;
+            localStorage.setItem('na2la_active_session', JSON.stringify(currentSession));
             document.getElementById("authPinInput").value = "";
             document.getElementById("authErrorMsg").innerText = "";
             document.getElementById("authModal").style.display = "flex";
@@ -472,42 +542,53 @@
 
             const { collection, getDocs, query, limit } = window.firebaseModules;
             let matchedUser = null;
+            let totalDocsChecked = 0;
 
             try {
-                const q = query(collection(window.db, "drivers"), limit(100));
-                let querySnapshot = await getDocs(q);
-                
-                querySnapshot.forEach(docSnap => {
-                    let data = docSnap.data();
-                    let storedPin = String(data.pin || data.password || '').trim();
-                    let dPhone = String(data.phone || '').trim();
-                    let dName = String(data.name || docSnap.id).trim();
+                for (const colName of ["drivers", "users"]) {
+                    if (matchedUser) break;
+                    const q = query(collection(window.db, colName), limit(150));
+                    let querySnapshot = await getDocs(q);
+                    totalDocsChecked += querySnapshot.size;
+                    
+                    querySnapshot.forEach(docSnap => {
+                        let data = docSnap.data();
+                        let dPhone = String(data.phone || '').trim();
+                        let dName = String(data.name || docSnap.id).trim();
 
-                    if (dPhone === phoneInput || dName === phoneInput || docSnap.id === phoneInput) {
-                        if (!pinInput || storedPin === pinInput || storedPin === '') {
+                        if (dPhone === phoneInput || dName === phoneInput || docSnap.id === phoneInput) {
                             matchedUser = { id: docSnap.id, ...data };
                         }
+                    });
+                }
+
+                if (matchedUser) {
+                    let storedPin = String(matchedUser.pin || matchedUser.password || '').trim();
+                    if (storedPin !== '' && storedPin !== pinInput) {
+                        errorBox.innerText = "❌ رمز PIN / كلمة المرور غير صحيحة.";
+                        return;
                     }
-                });
-
-                let role = matchedUser ? (matchedUser.role || matchedUser.rank || '') : '';
-                let name = matchedUser ? (matchedUser.name || phoneInput) : phoneInput;
-
-                if (!isUserAdmin(role, name)) {
-                    errorBox.innerText = "⛔ عذراً! هذه الصفحة مخصصة لمديري النظام (Admin) فقط.";
+                    let role = matchedUser.role || matchedUser.rank || '';
+                    let name = matchedUser.name || phoneInput;
+                    if (!isUserAdmin(role, name)) {
+                        errorBox.innerText = "⛔ عذراً! هذه الصفحة مخصصة لمديري النظام (Admin) فقط.";
+                        return;
+                    }
+                    finalizeLogin(matchedUser);
                     return;
                 }
 
-                if (!matchedUser) {
-                    matchedUser = {
+                if (totalDocsChecked === 0 && isUserAdmin('', phoneInput)) {
+                    finalizeLogin({
                         id: phoneInput,
                         name: phoneInput,
                         role: 'admin',
                         companyId: currentCompanyId
-                    };
+                    });
+                    return;
                 }
 
-                finalizeLogin(matchedUser);
+                errorBox.innerText = "⛔ بيانات المدير غير مسجلة في قاعدة البيانات أو غير مصرح لها بالدخول.";
             } catch (err) {
                 errorBox.innerText = "❌ خطأ في الاتصال: " + err.message;
             }
@@ -527,7 +608,8 @@
             localStorage.setItem('na2la_active_session', JSON.stringify({
                 userId: foundDoc.name || foundDoc.id,
                 companyId: currentCompanyId,
-                role: 'admin'
+                role: 'admin',
+                authenticatedAdmin: true
             }));
 
             window.currentLoggedInUser = {
@@ -566,8 +648,9 @@
         function updateHeaderAvatarUI(avatarUrl) {
             let avatarImg = document.getElementById('userHeaderAvatarImg');
             let avatarEmoji = document.getElementById('userHeaderAvatarEmoji');
-            if (avatarUrl && String(avatarUrl).trim() !== '') {
-                avatarImg.src = avatarUrl;
+            const safeSrc = sanitizeMediaSrc(avatarUrl);
+            if (safeSrc) {
+                avatarImg.src = safeSrc;
                 avatarImg.style.display = 'block';
                 if (avatarEmoji) avatarEmoji.style.display = 'none';
             } else {
@@ -600,6 +683,7 @@
 
                 let unsubCol = onSnapshot(qCol, (snapshot) => {
                     let colItems = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+                    colItems.sort((a, b) => (Number(b.timestamp) || Number(b.id) || 0) - (Number(a.timestamp) || Number(a.id) || 0));
 
                     appData[targetKey] = colItems;
                     renderShipmentMonitoring();
@@ -612,8 +696,8 @@
 
         function applyUserPermissionsUI() {
             let user = window.currentLoggedInUser || { name: 'مدير النظام' };
-            document.getElementById('header-username').innerHTML = `${user.name} <span style="background:rgba(255,8,68,0.2); color:var(--primary-orange); padding:2px 8px; border-radius:6px; font-size:11px;">👑 مدير النظام (Admin)</span>`;
-            document.getElementById('header-details-line').innerText = `معزل على شركة: ${currentCompanyId}`;
+            document.getElementById('header-username').innerHTML = `${escapeHTML(user.name)} <span style="background:rgba(255,8,68,0.2); color:var(--primary-orange); padding:2px 8px; border-radius:6px; font-size:11px;">👑 مدير النظام (Admin)</span>`;
+            document.getElementById('header-details-line').innerText = `معزول على شركة: ${currentCompanyId}`;
             updateHeaderAvatarUI(user.avatar);
 
             renderShipmentMonitoring();
@@ -661,46 +745,71 @@
                 let st = String(s.status || 'في الانتظار');
                 let stClass = st === 'مكتملة' ? 'status-paid' : (st === 'في الطريق' ? 'status-transit' : 'status-pending');
                 let price = Number(s.price || s.amount || 0);
+                let safeGps = sanitizeGpsCoords(s.gps);
 
                 return `
                     <tr>
-                        <td><b>#${s.id}</b></td>
-                        <td><b>${s.name || s.client || 'عميل'}</b></td>
-                        <td>${s.phone || 'غير متوفر'}</td>
-                        <td><b>${s.item || s.description || '-'}</b><br><span style="font-size:10.5px; color:var(--secondary-text);">${s.address || s.destination || 'غير محدد'}</span></td>
+                        <td><b>#${escapeHTML(s.id)}</b></td>
+                        <td><b>${escapeHTML(s.name || s.client || 'عميل')}</b></td>
+                        <td>${escapeHTML(s.phone || 'غير متوفر')}</td>
+                        <td><b>${escapeHTML(s.item || s.description || '-')}</b><br><span style="font-size:10.5px; color:var(--secondary-text);">${escapeHTML(s.address || s.destination || 'غير محدد')}</span></td>
                         <td><b style="color:var(--success-color);">${price.toLocaleString()} ج.م</b></td>
-                        <td>${s.assignedDriver || s.driver || 'غير محدد'}</td>
-                        <td><span class="status-badge ${stClass}">${st}</span></td>
+                        <td>${escapeHTML(s.assignedDriver || s.driver || 'غير محدد')}</td>
+                        <td><span class="status-badge ${stClass}">${escapeHTML(st)}</span></td>
                         <td>
-                            ${s.gps ? `<a href="https://maps.google.com/?q=${s.gps}" target="_blank" class="whatsapp-btn" style="background:var(--primary-blue);">📍 موقع GPS</a>` : '<span style="color:var(--secondary-text); font-size:11px;">بدون إحداثيات</span>'}
+                            ${safeGps ? `<a href="https://maps.google.com/?q=${encodeURIComponent(safeGps)}" target="_blank" rel="noopener noreferrer" class="whatsapp-btn" style="background:var(--primary-blue);">📍 موقع GPS</a>` : '<span style="color:var(--secondary-text); font-size:11px;">بدون إحداثيات</span>'}
                         </td>
                     </tr>
                 `;
             }).join('');
         }
 
+        function updateSelectedConsolidatedSummary() {
+            const checkboxes = document.querySelectorAll('#conShipmentsCheckboxes input[type="checkbox"]:checked');
+            let total = 0;
+            checkboxes.forEach(chk => {
+                const found = (appData.shipments || []).find(s => String(s.id) === String(chk.value));
+                if (found) total += Number(found.price || found.amount || 0);
+            });
+            const summaryEl = document.getElementById("conSelectedSummary");
+            if (summaryEl) {
+                summaryEl.innerText = `المحدد: ${checkboxes.length} شحنة | الإجمالي: ${total.toLocaleString()} ج.م`;
+            }
+        }
+        window.updateSelectedConsolidatedSummary = updateSelectedConsolidatedSummary;
+
         function renderConsolidatedInvoicesSection() {
             let checkboxesDiv = document.getElementById("conShipmentsCheckboxes");
             let shipments = appData.shipments || [];
+            let invoices = appData.consolidatedInvoices || [];
+
+            const alreadyInvoicedIds = new Set();
+            invoices.forEach(inv => {
+                (inv.shipmentIds || inv.shipments || []).forEach(id => alreadyInvoicedIds.add(String(id)));
+            });
+
+            const unbilledShipments = shipments.filter(s => !s.invoiced && !alreadyInvoicedIds.has(String(s.id)));
 
             if (checkboxesDiv) {
-                if (shipments.length === 0) {
-                    checkboxesDiv.innerHTML = `<span style="font-size: 11px; color: var(--secondary-text);">لا توجد شحنات متاحة للتجميع في هذه الشركة.</span>`;
+                if (unbilledShipments.length === 0) {
+                    checkboxesDiv.innerHTML = `<span style="font-size: 11px; color: var(--secondary-text);">لا توجد شحنات غير مفوترة متاحة للتجميع حالياً في هذه الشركة.</span>`;
                 } else {
-                    checkboxesDiv.innerHTML = shipments.map(s => `
+                    checkboxesDiv.innerHTML = unbilledShipments.map(s => {
+                        const safeId = escapeHTML(s.id);
+                        return `
                         <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; font-size:12px;">
-                            <input type="checkbox" value="${s.id}" id="chk_ship_${s.id}" style="width:auto;">
-                            <label for="chk_ship_${s.id}" style="cursor:pointer; flex:1;">
-                                <b>#${s.id}</b> - ${s.name || 'عميل'} | <b>${s.item || s.description || 'حمولة'}</b> (${Number(s.price || s.amount || 0)} ج.م)
+                            <input type="checkbox" value="${safeId}" id="chk_ship_${safeId}" onchange="updateSelectedConsolidatedSummary()" style="width:auto;">
+                            <label for="chk_ship_${safeId}" style="cursor:pointer; flex:1;">
+                                <b>#${safeId}</b> - ${escapeHTML(s.name || s.client || 'عميل')} | <b>${escapeHTML(s.item || s.description || 'حمولة')}</b> (${(Number(s.price || s.amount || 0)).toLocaleString()} ج.م)
                             </label>
                         </div>
-                    `).join('');
+                    `}).join('');
                 }
+                updateSelectedConsolidatedSummary();
             }
 
             let tbody = document.getElementById("consolidatedInvoicesTableBody");
             if (tbody) {
-                let invoices = appData.consolidatedInvoices || [];
                 if (invoices.length === 0) {
                     tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--secondary-text); padding:20px;">لا توجد فواتير مجمعة مسجلة لهذه الشركة</td></tr>`;
                     return;
@@ -709,20 +818,22 @@
                 tbody.innerHTML = invoices.map(inv => {
                     let count = (inv.shipmentIds || inv.shipments || []).length;
                     let total = Number(inv.total || inv.totalAmount || 0);
+                    const safeId = escapeHTML(inv.id);
 
                     return `
                         <tr>
-                            <td><b>#${String(inv.id || inv.invoiceNumber).slice(-6)}</b></td>
-                            <td><b>${inv.client || inv.clientName || 'شركة'}</b></td>
+                            <td><b>#${escapeHTML(String(inv.invoiceNumber || inv.id).slice(-8))}</b></td>
+                            <td><b>${escapeHTML(inv.client || inv.clientName || 'شركة')}</b></td>
                             <td>${count} شحنات</td>
                             <td><b style="color:var(--warning-color);">${total.toLocaleString()} ج.م</b></td>
-                            <td>${inv.date || 'اليوم'}</td>
+                            <td>${escapeHTML(inv.date || 'اليوم')}</td>
                             <td>
                                 <div class="action-btn-group">
-                                    <button class="submit-btn" style="padding:4px 10px; font-size:10.5px;" onclick='printConsolidatedInvoice("${inv.id}")'>🖨️ طباعة</button>
-                                    <button class="image-btn" onclick='downloadConInvoiceImage(${JSON.stringify(inv)})'>🖼️</button>
-                                    <button class="pdf-btn" onclick='downloadConInvoicePDF(${JSON.stringify(inv)})'>📄</button>
-                                    <button class="delete-btn" onclick='deleteConsolidatedInvoice("${inv.id}")'>حذف</button>
+                                    <button type="button" class="submit-btn" style="padding:4px 10px; font-size:10.5px;" onclick="printConsolidatedInvoice('${safeId}')">🖨️ طباعة</button>
+                                    <button type="button" class="image-btn" onclick="downloadConInvoiceImage('${safeId}')">🖼️</button>
+                                    <button type="button" class="pdf-btn" onclick="downloadConInvoicePDF('${safeId}')">📄</button>
+                                    <button type="button" class="whatsapp-btn" onclick="sendConsolidatedInvoiceWhatsApp('${safeId}')">💬</button>
+                                    <button type="button" class="delete-btn" onclick="deleteConsolidatedInvoice('${safeId}')">حذف</button>
                                 </div>
                             </td>
                         </tr>
@@ -734,6 +845,7 @@
         async function saveConsolidatedInvoice() {
             CapacitorBridge.vibrate('MEDIUM');
             let clientName = document.getElementById("conClientName").value.trim();
+            let clientPhone = document.getElementById("conClientPhone").value.trim();
             let notes = document.getElementById("conNotes").value.trim();
             let checkboxes = document.querySelectorAll('#conShipmentsCheckboxes input[type="checkbox"]:checked');
 
@@ -746,7 +858,10 @@
                 let sId = chk.value;
                 selectedIds.push(sId);
                 let found = (appData.shipments || []).find(s => String(s.id) === String(sId));
-                if (found) total += Number(found.price || found.amount || 0);
+                if (found) {
+                    total += Number(found.price || found.amount || 0);
+                    if (!clientPhone && found.phone) clientPhone = String(found.phone).trim();
+                }
             });
 
             let newInv = {
@@ -754,16 +869,27 @@
                 invoiceNumber: "CON-" + Math.floor(100000 + Math.random() * 900000),
                 companyId: currentCompanyId,
                 client: clientName,
+                clientPhone: clientPhone,
                 notes: notes,
                 shipmentIds: selectedIds,
                 total: total,
-                date: new Date().toLocaleDateString('ar-EG')
+                date: new Date().toLocaleDateString('ar-EG'),
+                timestamp: Date.now()
             };
 
             if (window.db && window.firebaseModules) {
-                const { doc, setDoc } = window.firebaseModules;
+                const { doc, setDoc, updateDoc } = window.firebaseModules;
                 await setDoc(doc(window.db, "consolidatedInvoices", newInv.id), newInv);
+                for (const sId of selectedIds) {
+                    try {
+                        await updateDoc(doc(window.db, "shipments", String(sId)), {
+                            invoiced: true,
+                            consolidatedInvoiceId: newInv.id
+                        });
+                    } catch (e) {}
+                }
                 document.getElementById("conClientName").value = "";
+                document.getElementById("conClientPhone").value = "";
                 document.getElementById("conNotes").value = "";
                 alert("✅ تم إصدار وحفظ الفاتورة المجمعة داخل نطاق الشركة بنجاح!");
             }
@@ -772,15 +898,39 @@
 
         async function deleteConsolidatedInvoice(id) {
             CapacitorBridge.vibrate('HEAVY');
-            if (confirm("حذف الفاتورة المجمعة؟")) {
+            if (confirm("حذف الفاتورة المجمعة وإعادة الشحنات لقائمة غير المفوترة؟")) {
                 if (window.db && window.firebaseModules) {
-                    const { doc, deleteDoc } = window.firebaseModules;
+                    const { doc, deleteDoc, updateDoc } = window.firebaseModules;
+                    const inv = (appData.consolidatedInvoices || []).find(i => String(i.id) === String(id));
                     await deleteDoc(doc(window.db, "consolidatedInvoices", String(id)));
+                    if (inv && Array.isArray(inv.shipmentIds)) {
+                        for (const sId of inv.shipmentIds) {
+                            try {
+                                await updateDoc(doc(window.db, "shipments", String(sId)), {
+                                    invoiced: false,
+                                    consolidatedInvoiceId: null
+                                });
+                            } catch (e) {}
+                        }
+                    }
                     alert("✅ تم الحذف!");
                 }
             }
         }
         window.deleteConsolidatedInvoice = deleteConsolidatedInvoice;
+
+        function sendConsolidatedInvoiceWhatsApp(id) {
+            CapacitorBridge.vibrate('LIGHT');
+            const inv = (appData.consolidatedInvoices || []).find(i => String(i.id) === String(id));
+            if (!inv) return alert("الفاتورة غير موجودة");
+            const phone = String(inv.clientPhone || '').replace(/[^0-9+]/g, '');
+            const total = Number(inv.total || inv.totalAmount || 0).toLocaleString();
+            const count = (inv.shipmentIds || inv.shipments || []).length;
+            const msg = `📑 *فاتورة مجمعة - منصة نقلة (Na2la)*\nرقم الفاتورة: ${inv.invoiceNumber || inv.id}\nالعميل: ${inv.client || inv.clientName}\nعدد الشحنات: ${count}\nالإجمالي المستحق: *${total} ج.م*\nالتاريخ: ${inv.date || ''}\n${inv.notes ? 'ملاحظات: ' + inv.notes : ''}`;
+            const url = phone ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+            window.open(url, '_blank', 'noopener,noreferrer');
+        }
+        window.sendConsolidatedInvoiceWhatsApp = sendConsolidatedInvoiceWhatsApp;
 
         function fillConTemplate(inv) {
             document.getElementById("expConId").innerText = inv.invoiceNumber || inv.id || '-';
@@ -796,22 +946,24 @@
             tbody.innerHTML = matching.map((s, idx) => `
                 <tr>
                     <td style="border:1px solid #cbd5e1; padding:6px; text-align:center;">${idx+1}</td>
-                    <td style="border:1px solid #cbd5e1; padding:6px;">${s.item || s.description || 'حمولة'}</td>
-                    <td style="border:1px solid #cbd5e1; padding:6px;">${s.address || s.destination || '-'}</td>
+                    <td style="border:1px solid #cbd5e1; padding:6px;">${escapeHTML(s.item || s.description || 'حمولة')}</td>
+                    <td style="border:1px solid #cbd5e1; padding:6px;">${escapeHTML(s.address || s.destination || '-')}</td>
                     <td style="border:1px solid #cbd5e1; padding:6px; text-align:center;">${Number(s.price || s.amount || 0).toLocaleString()} ج.م</td>
                 </tr>
             `).join('') || `<tr><td colspan="4" style="text-align:center; border:1px solid #cbd5e1; padding:6px;">شحنات مجمعة</td></tr>`;
         }
 
-        async function downloadConInvoiceImage(inv) {
+        async function downloadConInvoiceImage(id) {
             CapacitorBridge.vibrate('MEDIUM');
+            let inv = (appData.consolidatedInvoices || []).find(i => String(i.id) === String(id));
+            if (!inv) return alert("الفاتورة غير موجودة");
             fillConTemplate(inv);
             const template = document.getElementById("invoiceExportTemplate");
             template.style.top = "0"; template.style.left = "0";
             try {
                 const canvas = await html2canvas(template, { scale: 2 });
                 const link = document.createElement("a");
-                link.download = `Consolidated_Invoice_${inv.id}.png`;
+                link.download = `Consolidated_Invoice_${inv.invoiceNumber || inv.id}.png`;
                 link.href = canvas.toDataURL("image/png");
                 link.click();
             } catch(e) { alert("خطأ في تصدير الصورة"); }
@@ -819,8 +971,10 @@
         }
         window.downloadConInvoiceImage = downloadConInvoiceImage;
 
-        async function downloadConInvoicePDF(inv) {
+        async function downloadConInvoicePDF(id) {
             CapacitorBridge.vibrate('MEDIUM');
+            let inv = (appData.consolidatedInvoices || []).find(i => String(i.id) === String(id));
+            if (!inv) return alert("الفاتورة غير موجودة");
             fillConTemplate(inv);
             const template = document.getElementById("invoiceExportTemplate");
             template.style.top = "0"; template.style.left = "0";
@@ -830,7 +984,7 @@
                 const { jsPDF } = window.jspdf;
                 const pdf = new jsPDF('p', 'mm', 'a4');
                 pdf.addImage(imgData, 'PNG', 10, 10, 190, (canvas.height * 190) / canvas.width);
-                pdf.save(`Consolidated_Invoice_${inv.id}.pdf`);
+                pdf.save(`Consolidated_Invoice_${inv.invoiceNumber || inv.id}.pdf`);
             } catch(e) { alert("خطأ في تصدير PDF"); }
             template.style.top = "-9999px"; template.style.left = "-9999px";
         }
@@ -853,6 +1007,7 @@
         function setTheme(theme) { 
             CapacitorBridge.vibrate('LIGHT');
             document.body.setAttribute('data-theme', theme); 
+            localStorage.setItem('na2la_world_theme', theme);
             CapacitorBridge.updateStatusBarTheme(theme);
         }
     </script>
