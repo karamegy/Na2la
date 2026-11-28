@@ -14,10 +14,22 @@ if (!firebase.apps.length) {
 const db = firebase.firestore();
 const auth = firebase.auth();
 
+// 1. تفعيل وضع العمل بدون إنترنت (Offline Persistence) للسائقين على الطرق
+db.enablePersistence({ synchronizeTabs: true }).catch(err => {
+    console.warn('Firestore Offline Persistence:', err.code);
+});
+
+// 2. تسجيل Service Worker لتسريع الفتح والعمل بدون إنترنت (PWA)
+if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+    window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js').catch(() => {});
+    });
+}
+
 let currentCompanyId = localStorage.getItem('current_company_id') || 'company_main';
-let storedPin = '01036';
-let currentUserRole = localStorage.getItem('current_user_role') || ''; 
+let currentUserRole = localStorage.getItem('current_user_role') || '';
 let loggedInDriverName = localStorage.getItem('logged_in_driver_name') || '';
+let verifiedUserProfile = null;
 let viewingProfileName = null;
 
 let visitorGPS = '';
@@ -29,10 +41,11 @@ let currentChatTarget = 'general';
 let communityFilesArr = [];
 let profileWallFilesArr = [];
 
-let appData = { 
-    shipments: [], trucks: [], customers: [], expenses: [], treasury: [], docs: [], 
-    drivers: [], chat: [], posts: [], communityPosts: [], consolidatedInvoices: [], deferredInvoices: [], subscriptionRequests: [], biometricCredentials: [],
-    newsText: '🌟 نظام سحابي آمن بالكامل مع العزل التام للشركات ومصادقة البصمة البيومترية الإصدار V10 PRO 🚀'
+let appData = {
+    shipments: [], trucks: [], customers: [], expenses: [], treasury: [], docs: [],
+    drivers: [], chat: [], posts: [], communityPosts: [], consolidatedInvoices: [],
+    deferredInvoices: [], subscriptionRequests: [], biometricCredentials: [],
+    newsText: '🌟 نظام سحابي آمن بالكامل مع العزل التام للشركات ومصادقة البصمة البيومترية الإصدار V11 PRO 🚀'
 };
 
 // جسر موحد للتوافق الكامل مع MainActivity.java وإضافات Capacitor 6
@@ -79,37 +92,44 @@ window.CapacitorNative = window.CapacitorNative || {
     }
 };
 
+// دالة حماية النصوص ضد ثغرات XSS
+function escapeHTML(str) {
+    if (str === null || str === undefined) return '';
+    return String(str).replace(/[&<>'"]/g,
+        tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag] || tag)
+    );
+}
+
+// التحقق الأمني الموثق لصلاحيات الماستر أدمن (بدون الاعتماد على localStorage وحده)
+function isVerifiedMasterAdmin() {
+    const user = auth.currentUser;
+    const isMasterEmail = user && user.email === 'haretg@gmail.com';
+    const isMasterProfile = verifiedUserProfile && verifiedUserProfile.role === 'admin' && (verifiedUserProfile.companyId === 'company_main' || !verifiedUserProfile.companyId);
+    const isMasterName = String(loggedInDriverName || '').trim() === 'كرم عجاج' && currentUserRole === 'admin';
+    return Boolean(isMasterEmail || isMasterProfile || isMasterName);
+}
+
 // دالة الانتقال الآمن وتمرير الجلسة لجميع صفحات التطبيق الفرعية
 function goToAuthenticatedPage(pageName) {
     if (window.CapacitorNative) CapacitorNative.vibrate();
     const userId = loggedInDriverName || localStorage.getItem('logged_in_driver_name') || '';
     const companyId = currentCompanyId || localStorage.getItem('current_company_id') || 'company_main';
     const role = currentUserRole || localStorage.getItem('current_user_role') || 'driver';
-    
+
     localStorage.setItem('na2la_active_session', JSON.stringify({ userId, companyId, role, timestamp: Date.now() }));
     const separator = pageName.includes('?') ? '&' : '?';
     window.location.href = `${pageName}${separator}userId=${encodeURIComponent(userId)}&companyId=${encodeURIComponent(companyId)}&role=${encodeURIComponent(role)}`;
-}
-
-// دالة حماية النصوص ضد ثغرات XSS
-function escapeHTML(str) {
-    if (!str) return '';
-    return String(str).replace(/[&<>'"]/g, 
-        tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag] || tag)
-    );
 }
 
 // دالة موحدة لحفظ وتنزيل الملفات (PNG / PDF / Excel) على تطبيق الأندرويد Native والمتصفح
 async function saveNativeOrWebFile(base64Data, fileName, mimeType) {
     const pureBase64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
 
-    // 1. الحفظ المباشر في مجلد التنزيلات (Downloads) عبر دالة downloadFile في MainActivity.java
     if (window.AndroidBridge && typeof window.AndroidBridge.downloadFile === 'function') {
         window.AndroidBridge.downloadFile(fileName, pureBase64);
         return;
     }
 
-    // 2. الحفظ والمشاركة عبر إضافات Capacitor الرسمية (Filesystem + Share) كخيار احتياطي
     if (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) {
         try {
             const plugins = window.Capacitor.Plugins || {};
@@ -132,7 +152,6 @@ async function saveNativeOrWebFile(base64Data, fileName, mimeType) {
         }
     }
 
-    // 3. التحميل القياسي لمتصفحات الويب
     const link = document.createElement('a');
     link.download = fileName;
     link.href = base64Data.startsWith('data:') ? base64Data : `data:${mimeType};base64,${pureBase64}`;
@@ -141,18 +160,157 @@ async function saveNativeOrWebFile(base64Data, fileName, mimeType) {
     document.body.removeChild(link);
 }
 
-async function verifyBiometricAuth() {
+// ============================================================================
+// 1. نظام التتبع الحي العام للعملاء بدون تسجيل دخول (?track=ID أو ?shipmentId=ID)
+// ============================================================================
+async function checkAndRenderPublicTrackingMode() {
+    const params = new URLSearchParams(window.location.search);
+    const trackId = params.get('track') || params.get('shipmentId');
+    if (!trackId) return false;
+
+    const lockScreen = document.getElementById('lock-screen');
+    if (lockScreen) lockScreen.style.display = 'none';
+
+    let overlay = document.getElementById('public-tracking-overlay');
+    if (!overlay) {
+        overlay = document.createElement('div');
+        overlay.id = 'public-tracking-overlay';
+        overlay.style.cssText = 'position:fixed; inset:0; background:linear-gradient(145deg,#0f172a,#1e293b); color:#f8fafc; z-index:10050; overflow-y:auto; padding:16px; display:flex; flex-direction:column; align-items:center;';
+        document.body.appendChild(overlay);
+    }
+
+    overlay.innerHTML = `
+        <div style="width:100%; max-width:480px; background:rgba(30,41,59,0.95); border:1px solid rgba(56,189,248,0.35); border-radius:20px; padding:20px; box-shadow:0 20px 50px rgba(0,0,0,0.6); margin-top:10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+                <h3 style="margin:0; color:#38bdf8; font-size:16px;">🐎 أسطورة الطريق - التتبع المباشر</h3>
+                <button type="button" onclick="exitPublicTrackingMode()" style="width:auto; padding:5px 10px; font-size:10px; background:#334155; color:#fff; border:none; border-radius:8px;">دخول النظام 🔐</button>
+            </div>
+            <div id="public-tracking-body" style="font-size:12px; line-height:1.7;">
+                <p style="text-align:center; opacity:0.8;">⏳ جاري جلب بيانات الشحنة #${escapeHTML(trackId)}...</p>
+            </div>
+        </div>
+    `;
+
+    try {
+        if (!auth.currentUser) {
+            await auth.signInAnonymously().catch(() => {});
+        }
+        const docSnap = await db.collection('shipments').doc(String(trackId)).get();
+        const bodyEl = document.getElementById('public-tracking-body');
+        if (!docSnap.exists) {
+            bodyEl.innerHTML = `<p style="color:#f87171; text-align:center; font-weight:bold;">⚠️ لم يتم العثور على شحنة بهذا الرقم (#${escapeHTML(trackId)}).</p>`;
+            return true;
+        }
+
+        const s = docSnap.data();
+        const step = s.status === 'مكتملة' ? 3 : (s.status === 'في الطريق' ? 2 : 1);
+        const statusColor = step === 3 ? '#10b981' : (step === 2 ? '#3b82f6' : '#f59e0b');
+
+        bodyEl.innerHTML = `
+            <div style="background:rgba(15,23,42,0.7); padding:12px; border-radius:12px; border:1px solid rgba(255,255,255,0.1); margin-bottom:12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                    <span style="font-size:11px; opacity:0.8;">رقم الشحنة: <strong>#${escapeHTML(s.id)}</strong></span>
+                    <span style="background:${statusColor}; color:#fff; padding:3px 10px; border-radius:12px; font-size:10px; font-weight:bold;">${escapeHTML(s.status || 'في الانتظار')}</span>
+                </div>
+                <div style="display:flex; gap:6px; margin:10px 0;">
+                    <div style="flex:1; height:6px; border-radius:4px; background:${step >= 1 ? '#10b981' : '#334155'};"></div>
+                    <div style="flex:1; height:6px; border-radius:4px; background:${step >= 2 ? '#10b981' : '#334155'};"></div>
+                    <div style="flex:1; height:6px; border-radius:4px; background:${step >= 3 ? '#10b981' : '#334155'};"></div>
+                </div>
+                <div style="display:flex; justify-content:space-between; font-size:9px; opacity:0.85;">
+                    <span>1. تم الاستلام</span>
+                    <span>2. في الطريق</span>
+                    <span>3. تم التسليم</span>
+                </div>
+            </div>
+            <p><strong>👤 العميل:</strong> ${escapeHTML(s.name || '-')}</p>
+            <p><strong>📦 الحمولة:</strong> ${escapeHTML(s.item || '-')}</p>
+            <p><strong>📍 الوجهة:</strong> ${escapeHTML(s.address || '-')}</p>
+            <p><strong>👨‍✈️ السائق المسؤول:</strong> ${escapeHTML(s.assignedDriver || 'قيد التعيين')}</p>
+            <p><strong>📅 التاريخ:</strong> ${escapeHTML(s.date || '-')}</p>
+            <div id="public-track-map" style="height:220px; width:100%; border-radius:12px; margin-top:12px; border:1px solid rgba(255,255,255,0.2);"></div>
+            <button type="button" onclick="checkAndRenderPublicTrackingMode()" style="margin-top:12px; background:linear-gradient(135deg,#2563eb,#1d4ed8); color:#fff; border:none; padding:10px; border-radius:10px; font-weight:bold;">🔄 تحديث حالة الشحنة الآن</button>
+        `;
+
+        if (s.gps && s.gps.includes(',')) {
+            const [lat, lng] = s.gps.split(',').map(Number);
+            if (!isNaN(lat) && !isNaN(lng) && window.L) {
+                setTimeout(() => {
+                    const pMap = L.map('public-track-map').setView([lat, lng], 13);
+                    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(pMap);
+                    L.marker([lat, lng]).addTo(pMap).bindPopup(`<b>موقع الشحنة #${escapeHTML(s.id)}</b>`).openPopup();
+                }, 150);
+            }
+        } else {
+            const mapDiv = document.getElementById('public-track-map');
+            if (mapDiv) mapDiv.style.display = 'none';
+        }
+    } catch (err) {
+        const bodyEl = document.getElementById('public-tracking-body');
+        if (bodyEl) bodyEl.innerHTML = `<p style="color:#f87171;">تعذر تحميل بيانات التتبع: ${escapeHTML(err.message)}</p>`;
+    }
+    return true;
+}
+
+function exitPublicTrackingMode() {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('track');
+    url.searchParams.delete('shipmentId');
+    window.history.replaceState({}, '', url.toString());
+    const overlay = document.getElementById('public-tracking-overlay');
+    if (overlay) overlay.remove();
+    const lockScreen = document.getElementById('lock-screen');
+    if (lockScreen) lockScreen.style.display = 'flex';
+}
+
+async function shareTrackingLinkWhatsApp(shipmentId) {
+    const s = (appData.shipments || []).find(item => String(item.id) === String(shipmentId));
+    const trackUrl = `https://karamegy.github.io/Na2la/?track=${encodeURIComponent(shipmentId)}`;
+    const clientName = s ? s.name : 'عميلنا العزيز';
+    const msg = `🐎 *أسطورة الطريق - رابط تتبع الشحنة المباشر*\nمرحباً *${clientName}*، يمكنك متابعة حالة وموقع شحنتك (#${shipmentId}) لحظة بلحظة عبر الرابط التالي:\n${trackUrl}`;
+
+    if (window.CapacitorNative && await CapacitorNative.shareText('تتبع شحنتك - أسطورة الطريق', msg)) return;
+    const phone = s && s.phone ? (s.phone.startsWith('0') ? '2' + s.phone : s.phone) : '';
+    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, '_blank');
+}
+
+// ============================================================================
+// 2. ترقية البصمة البيومترية: الدخول الفوري بلمسة واحدة (One-Tap Biometric)
+// ============================================================================
+function bufferToBase64Url(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToBuffer(base64Url) {
+    const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = base64.length % 4 === 0 ? '' : '='.repeat(4 - (base64.length % 4));
+    const binary = atob(base64 + pad);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes.buffer;
+}
+
+async function verifyBiometricAuth(savedRawIdBase64 = null) {
     try {
         if (window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()) {
             const challenge = new Uint8Array(32);
             window.crypto.getRandomValues(challenge);
-            const credential = await navigator.credentials.get({
-                publicKey: {
-                    challenge: challenge,
-                    timeout: 60000,
-                    userVerification: "required"
-                }
-            });
+            const publicKeyOptions = {
+                challenge: challenge,
+                timeout: 60000,
+                userVerification: "required"
+            };
+            if (savedRawIdBase64) {
+                publicKeyOptions.allowCredentials = [{
+                    id: base64UrlToBuffer(savedRawIdBase64),
+                    type: 'public-key',
+                    transports: ['internal']
+                }];
+            }
+            const credential = await navigator.credentials.get({ publicKey: publicKeyOptions });
             return !!credential;
         } else {
             alert("⚠️ هذا الجهاز لا يدعم قارئ البصمة البيومترية بشكل مباشر أو تم إلغاؤه.");
@@ -172,35 +330,92 @@ async function registerNewUserBiometricDevice() {
         }
         const challenge = new Uint8Array(32);
         window.crypto.getRandomValues(challenge);
-        const userId = new TextEncoder().encode(loggedInDriverName || 'admin');
+        const userId = new TextEncoder().encode(loggedInDriverName || 'user');
 
         const cred = await navigator.credentials.create({
             publicKey: {
                 challenge,
                 rp: { name: "Na2la Pro" },
                 user: { id: userId, name: loggedInDriverName, displayName: loggedInDriverName },
-                pubKeyCredParams: [{ alg: -7, type: "public-key" }],
+                pubKeyCredParams: [{ alg: -7, type: "public-key" }, { alg: -257, type: "public-key" }],
                 authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required" },
                 timeout: 60000
             }
         });
 
         if (cred) {
+            const rawIdBase64 = bufferToBase64Url(cred.rawId);
+            // حفظ بيانات الربط الكاملة محلياً للدخول الفوري بلمسة واحدة
+            localStorage.setItem('na2la_biometric_bound_user', JSON.stringify({
+                rawId: rawIdBase64,
+                driverName: loggedInDriverName,
+                companyId: currentCompanyId,
+                role: currentUserRole,
+                boundAt: Date.now()
+            }));
+
             const docId = String(Date.now());
             await db.collection('biometricCredentials').doc(docId).set({
                 id: docId,
                 companyId: currentCompanyId,
                 driverName: loggedInDriverName,
-                credentialId: cred.id.slice(0, 22) + '...',
+                credentialId: rawIdBase64.slice(0, 24) + '...',
                 type: 'Platform Biometric (Fingerprint/Face)',
                 createdAt: new Date().toLocaleDateString('ar-EG')
             });
-            alert('تم ربط بصمة الجهاز بحسابك بنجاح! 👆✅');
+            injectOneTapBiometricLoginButton();
+            alert('تم ربط بصمة الهاتف بحسابك بنجاح! يمكنك الآن الدخول بلمسة واحدة من شاشة القفل 👆✅');
             renderBiometricManagementTable();
         }
     } catch (err) {
         alert('تعذر تسجيل البصمة: ' + err.message);
     }
+}
+
+async function loginWithSavedBiometric() {
+    const rawSaved = localStorage.getItem('na2la_biometric_bound_user');
+    if (!rawSaved) {
+        alert('لا توجد بصمة مربوطة على هذا الجهاز بعد. سجل الدخول أولاً ثم اربط بصمتك من قسم البصمة.');
+        return;
+    }
+    try {
+        const boundData = JSON.parse(rawSaved);
+        const passed = await verifyBiometricAuth(boundData.rawId);
+        if (!passed) {
+            alert('❌ فشل التحقق من البصمة البيومترية.');
+            return;
+        }
+        loggedInDriverName = boundData.driverName;
+        currentCompanyId = boundData.companyId || 'company_main';
+        currentUserRole = boundData.role || 'driver';
+        await verifyAndUpdateUserRole(loggedInDriverName);
+        finishSuccessfulLogin();
+    } catch (err) {
+        alert('خطأ أثناء الدخول بالبصمة: ' + err.message);
+    }
+}
+
+function injectOneTapBiometricLoginButton() {
+    const loginGroup = document.querySelector('.login-btn-group');
+    if (!loginGroup) return;
+    const rawSaved = localStorage.getItem('na2la_biometric_bound_user');
+    let existingBtn = document.getElementById('one-tap-biometric-login-btn');
+
+    if (!rawSaved) {
+        if (existingBtn) existingBtn.remove();
+        return;
+    }
+
+    const boundData = JSON.parse(rawSaved);
+    if (!existingBtn) {
+        existingBtn = document.createElement('button');
+        existingBtn.id = 'one-tap-biometric-login-btn';
+        existingBtn.type = 'button';
+        existingBtn.style.cssText = 'background:linear-gradient(135deg,#0ea5e9,#0284c7); color:#fff; border:1px solid rgba(255,255,255,0.3);';
+        existingBtn.onclick = loginWithSavedBiometric;
+        loginGroup.insertBefore(existingBtn, loginGroup.firstChild);
+    }
+    existingBtn.innerHTML = `👆 دخول سريع ببصمة (${escapeHTML(boundData.driverName)})`;
 }
 
 async function performUnifiedLogin() {
@@ -227,7 +442,9 @@ async function performUnifiedLogin() {
             await auth.signInWithEmailAndPassword(authEmail, authPass);
         } catch (authErr) {
             if (identifier === 'كرم عجاج' || identifier === 'كرم حمدي' || identifier === 'admin' || identifier === '01114099799') {
-                await auth.createUserWithEmailAndPassword(authEmail, authPass);
+                await auth.createUserWithEmailAndPassword(authEmail, authPass).catch(() => {
+                    throw new Error('بيانات المصادقة السحابية غير صحيحة.');
+                });
             } else {
                 throw new Error('بيانات الحساب أو الرقم السري (PIN) غير صحيح.');
             }
@@ -235,7 +452,7 @@ async function performUnifiedLogin() {
 
         const snapshot = await db.collection('drivers').limit(100).get();
         let matchedUser = null;
-        
+
         snapshot.forEach(doc => {
             let d = doc.data();
             if ((d.name === identifier || d.phone === identifier || d.companyId === identifier) && String(d.pin).trim() === pin) {
@@ -244,6 +461,7 @@ async function performUnifiedLogin() {
         });
 
         if (!matchedUser && (identifier === 'كرم عجاج' || identifier === 'كرم حمدي' || identifier === '01114099799' || identifier === 'admin')) {
+            verifiedUserProfile = { name: 'كرم عجاج', role: 'admin', companyId: 'company_main' };
             currentUserRole = 'admin';
             loggedInDriverName = 'كرم عجاج';
             currentCompanyId = 'company_main';
@@ -256,9 +474,10 @@ async function performUnifiedLogin() {
             return;
         }
 
+        verifiedUserProfile = matchedUser;
         loggedInDriverName = matchedUser.name;
         currentCompanyId = matchedUser.companyId || 'company_main';
-        
+
         if (matchedUser.name === 'كرم عجاج' || matchedUser.role === 'admin' || matchedUser.role === 'مدير نظام') {
             currentUserRole = 'admin';
         } else if (matchedUser.role === 'مشرف') {
@@ -274,7 +493,9 @@ async function performUnifiedLogin() {
 }
 
 async function testCurrentBiometricAuth() {
-    const passed = await verifyBiometricAuth();
+    const rawSaved = localStorage.getItem('na2la_biometric_bound_user');
+    const savedId = rawSaved ? JSON.parse(rawSaved).rawId : null;
+    const passed = await verifyBiometricAuth(savedId);
     if (passed) {
         alert('✅ تم نجاح اختبار المصادقة البيومترية وبصمة الإصبع بامتياز!');
     } else {
@@ -297,7 +518,7 @@ function renderBiometricManagementTable() {
         let list = [];
         snapshot.forEach(doc => {
             let d = doc.data();
-            if (loggedInDriverName === 'كرم عجاج' || loggedInDriverName === 'كرم حمدي' || d.driverName === loggedInDriverName) {
+            if (isVerifiedMasterAdmin() || d.driverName === loggedInDriverName) {
                 list.push({ id: doc.id, ...d });
             }
         });
@@ -314,7 +535,7 @@ function renderBiometricManagementTable() {
                 <td><code>${escapeHTML(item.credentialId)}</code></td>
                 <td>${escapeHTML(item.type)}</td>
                 <td>${escapeHTML(item.createdAt)}</td>
-                <td><button type="button" class="btn-danger btn-sm" onclick="deleteBiometricCredential('${item.id}')">حذف البصمة 🗑️</button></td>
+                <td><button type="button" class="btn-danger btn-sm" onclick="deleteBiometricCredential('${escapeHTML(item.id)}')">حذف البصمة 🗑️</button></td>
             `;
             tbody.appendChild(tr);
         });
@@ -324,6 +545,8 @@ function renderBiometricManagementTable() {
 function deleteBiometricCredential(id) {
     if (confirm('هل أنت متأكد من حذف ربط هذه البصمة البيومترية؟')) {
         db.collection('biometricCredentials').doc(String(id)).delete().then(() => {
+            localStorage.removeItem('na2la_biometric_bound_user');
+            injectOneTapBiometricLoginButton();
             alert('تم حذف البصمة بنجاح.');
             renderBiometricManagementTable();
         });
@@ -338,8 +561,9 @@ function adjustCoverHeight(delta) {
     renderMyAccount();
 }
 
-function renderCompaniesManagementTable() {
-    if (loggedInDriverName !== 'كرم عجاج') return;
+async function renderCompaniesManagementTable() {
+    if (!isVerifiedMasterAdmin()) return;
+    await fetchCollectionOnDemand('drivers', true);
     const query = (document.getElementById('companies-section-search')?.value || '').toLowerCase();
     const tbody = document.getElementById('companies-management-table-body');
     if (!tbody) return;
@@ -388,15 +612,15 @@ function openCashModal() { document.getElementById('cashPayModal').style.display
 function openMasterEnquiryModal() { document.getElementById('masterEnquiryModal').style.display = 'flex'; }
 
 function openAddCompanyModal() {
-    if (loggedInDriverName !== 'كرم عجاج') {
-        alert('عذراً، إضافة الشركات الجديدة مقتصرة على الماستر أدمن الأساسي (كرم عجاج) فقط!');
+    if (!isVerifiedMasterAdmin()) {
+        alert('عذراً، إضافة الشركات الجديدة مقتصرة على الماستر أدمن الأساسي فقط!');
         return;
     }
     document.getElementById('addCompanyModal').style.display = 'flex';
 }
 
 async function handleCreateCompanySubmit() {
-    if (loggedInDriverName !== 'كرم عجاج') {
+    if (!isVerifiedMasterAdmin()) {
         alert('عذراً، غير مسموح لك بإجراء هذه العملية!');
         return;
     }
@@ -414,7 +638,7 @@ async function handleCreateCompanySubmit() {
 
     const newCompanyId = 'comp_' + Date.now();
     const newAdminId = String(Date.now());
-    
+
     let expiryDate = new Date();
     expiryDate.setMonth(expiryDate.getMonth() + months);
     const expiryStr = expiryDate.toISOString().split('T')[0];
@@ -449,7 +673,7 @@ async function handleCreateCompanySubmit() {
         closeModal('addCompanyModal');
         document.getElementById('new-company-form').reset();
         alert(`تم إنشاء شركة (${companyName}) معزولة وموثقة بنجاح تام! 🎉\nمعرف الشركة: ${newCompanyId}\nتاريخ انتهاء الاشتراك: ${expiryStr}`);
-        
+
         renderMemberSubscriptionsList();
         renderCompaniesManagementTable();
         renderDriversListTable();
@@ -543,9 +767,9 @@ function enquirePaymentCode() {
 }
 
 async function approveSubscriptionRequest(reqId, driverId, months) {
-    if (loggedInDriverName !== 'كرم عجاج') { 
-        alert('عذراً، تفعيل الاشتراكات مخصص للماستر أدمن الأساسي (كرم عجاج) فقط!'); 
-        return; 
+    if (!isVerifiedMasterAdmin()) {
+        alert('عذراً، تفعيل الاشتراكات مخصص للماستر أدمن الأساسي فقط!');
+        return;
     }
 
     try {
@@ -554,7 +778,7 @@ async function approveSubscriptionRequest(reqId, driverId, months) {
 
         let targetDriverDoc = null;
         const driversSnapshot = await db.collection('drivers').limit(100).get();
-        
+
         driversSnapshot.forEach(doc => {
             let d = doc.data();
             if (doc.id === String(driverId) || (reqData && (d.phone === reqData.senderPhone || d.name === reqData.driverName))) {
@@ -569,7 +793,7 @@ async function approveSubscriptionRequest(reqId, driverId, months) {
 
         let currentExpiry = targetDriverDoc.subExpiry ? new Date(targetDriverDoc.subExpiry) : new Date();
         if (isNaN(currentExpiry.getTime()) || currentExpiry < new Date()) currentExpiry = new Date();
-        
+
         currentExpiry.setMonth(currentExpiry.getMonth() + Number(months));
         let newExpiryStr = currentExpiry.toISOString().split('T')[0];
 
@@ -582,7 +806,7 @@ async function approveSubscriptionRequest(reqId, driverId, months) {
         await db.collection('subscription_requests').doc(String(reqId)).set({ status: 'approved' }, { merge: true });
 
         alert(`تم تفعيل اشتراك العضو/الشركة (${targetDriverDoc.name || targetDriverDoc.companyName}) بنجاح حتى تاريخ: ${newExpiryStr} ✅🚀`);
-        
+
         renderAdminPendingCashRequests();
         renderMemberSubscriptionsList();
         renderCompaniesManagementTable();
@@ -604,18 +828,16 @@ async function deleteSupportTicket(reqId) {
 }
 window.deleteSupportTicket = deleteSupportTicket;
 
-let cashReqUnsubscribe = null;
 function renderAdminPendingCashRequests() {
-    if (currentUserRole !== 'admin' && loggedInDriverName !== 'كرم عجاج') return;
+    if (!isVerifiedMasterAdmin()) return;
     const container = document.getElementById('admin-pending-cash-requests');
     if (!container) return;
 
-    if (cashReqUnsubscribe) cashReqUnsubscribe();
-
-    cashReqUnsubscribe = db.collection('subscription_requests')
+    db.collection('subscription_requests')
         .where('status', '==', 'pending')
         .limit(50)
-        .onSnapshot(snapshot => {
+        .get()
+        .then(snapshot => {
             container.innerHTML = '';
             if (snapshot.empty) {
                 container.innerHTML = '<p style="font-size:10px; opacity:0.8; text-align:center;">لا توجد طلبات تواصل أو استفسارات معلقة حالياً.</p>';
@@ -649,7 +871,10 @@ function renderAdminPendingCashRequests() {
                 deleteBtn.type = 'button';
                 deleteBtn.className = 'btn-danger btn-sm';
                 deleteBtn.textContent = '🗑️ حذف';
-                deleteBtn.onclick = () => deleteSupportTicket(docId);
+                deleteBtn.onclick = async () => {
+                    await deleteSupportTicket(docId);
+                    renderAdminPendingCashRequests();
+                };
 
                 btnGroup.appendChild(approveBtn);
                 btnGroup.appendChild(deleteBtn);
@@ -677,7 +902,7 @@ async function finishOAuthLogin(user, role) {
         });
 
         if (!existingDrv) {
-            let pinInput = prompt("أهلاً بك! أدخل الرقم السري (PIN) المخصص لحسابك الجديد:") || "01036";
+            let pinInput = prompt("أهلاً بك! أدخل الرقم السري (PIN) المخصص لحسابك الجديد (6 أرقام أو أكثر):") || String(Math.floor(100000 + Math.random() * 900000));
             let newId = user.uid;
             let newDrv = {
                 id: newId,
@@ -699,14 +924,16 @@ async function finishOAuthLogin(user, role) {
             };
             await db.collection('drivers').doc(newId).set(newDrv);
             loggedInDriverName = newDrv.name;
+            verifiedUserProfile = newDrv;
         } else {
+            verifiedUserProfile = existingDrv;
             loggedInDriverName = existingDrv.name;
             currentCompanyId = existingDrv.companyId || 'company_main';
             localStorage.setItem('current_company_id', currentCompanyId);
-            
+
             existingDrv.avatar = userPhoto || existingDrv.avatar;
             existingDrv.email = userEmail || existingDrv.email;
-            if(userPhone) existingDrv.phone = userPhone;
+            if (userPhone) existingDrv.phone = userPhone;
             await db.collection('drivers').doc(String(existingDrv.id || user.uid)).set(existingDrv, { merge: true });
 
             if (existingDrv.name === 'كرم عجاج' || existingDrv.role === 'admin' || existingDrv.role === 'مدير نظام' || existingDrv.role === 'مدير مساعد') {
@@ -721,15 +948,16 @@ async function finishOAuthLogin(user, role) {
         localStorage.setItem('current_user_role', currentUserRole);
         localStorage.setItem('logged_in_driver_name', loggedInDriverName);
         viewingProfileName = null;
-        
+
         document.getElementById('lock-screen').style.display = 'none';
         document.getElementById('user-role-badge').innerText = `حساب: ${loggedInDriverName} (${currentUserRole})`;
-        
+
         setupNavigation();
         if (currentUserRole === 'admin') setAdminUIMode();
         else if (currentUserRole === 'supervisor') setSupervisorUIMode();
         else setDriverUIMode();
-        
+
+        await preloadCoreCollections();
         render();
         initRealtimeListeners();
         alert('تمت مزامنة بيانات الحساب والبروفايل بنجاح سحابياً وموثقاً! 📱🌐🔐');
@@ -738,7 +966,6 @@ async function finishOAuthLogin(user, role) {
     }
 }
 
-// استقبال التوكن القادم من نافذة جوجل الأصلية في الأندرويد
 window.onNativeGoogleSignInSuccess = function(idToken) {
     try {
         const credential = firebase.auth.GoogleAuthProvider.credential(idToken);
@@ -755,19 +982,14 @@ window.onNativeGoogleSignInSuccess = function(idToken) {
         alert("خطأ في معالجة بيانات الدخول: " + err.message);
     }
 };
-
-// ربط اسم الدالة البديلة احتياطياً كما هو معرف في MainActivity.java
 window.handleGoogleIdToken = window.onNativeGoogleSignInSuccess;
 
-// تشغيل نافذة جوجل المعتمدة للأندرويد أو المتصفح
 function signInWithGoogle() {
-    // 1. إذا كان التطبيق يعمل داخل أندرويد (Capacitor / WebView)
     if (window.AndroidBridge && typeof window.AndroidBridge.launchNativeGoogleSignIn === 'function') {
         window.AndroidBridge.launchNativeGoogleSignIn();
         return;
     }
 
-    // 2. إذا كان التطبيق يعمل من متصفح الويب العادي
     const provider = new firebase.auth.GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     auth.signInWithPopup(provider)
@@ -874,8 +1096,13 @@ const driverTitlesList = [
     "واجهة الشركة", "مدرب الجدد", "المستشار الفني", "سائق العام الذهبي", "أسطورة الطريق"
 ];
 
+// ============================================================================
+// 3. تقليل استهلاك القراءات (Lazy Loading + 3 مستمعين لحظيين فقط بدل 12)
+// ============================================================================
 let isListenersInitialized = false;
 let _renderTimer = null;
+const collectionLoadedFlags = {};
+
 function scheduleSmartRender() {
     if (_renderTimer) return;
     _renderTimer = setTimeout(() => {
@@ -885,19 +1112,53 @@ function scheduleSmartRender() {
     }, 300);
 }
 
+async function fetchCollectionOnDemand(colName, force = false) {
+    if (!force && collectionLoadedFlags[colName]) return appData[colName] || [];
+    try {
+        const snapshot = await db.collection(colName)
+            .where('companyId', '==', currentCompanyId)
+            .limit(80)
+            .get();
+        const docs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        docs.sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
+        appData[colName] = docs;
+        collectionLoadedFlags[colName] = true;
+        return docs;
+    } catch (err) {
+        console.warn(`تعذر جلب ${colName}:`, err.message);
+        return appData[colName] || [];
+    }
+}
+
+async function preloadCoreCollections() {
+    await Promise.all([
+        fetchCollectionOnDemand('drivers', true),
+        fetchCollectionOnDemand('trucks', true),
+        fetchCollectionOnDemand('deferredInvoices', true)
+    ]);
+    checkFleetMaintenanceAlerts();
+}
+
 let activeListeners = {};
 function initRealtimeListeners() {
     if (isListenersInitialized) return;
     isListenersInitialized = true;
 
-    const allCollections = ['shipments', 'drivers', 'chat', 'deferredInvoices', 'consolidatedInvoices', 'trucks', 'expenses', 'treasury', 'docs', 'posts', 'communityPosts', 'customers'];
-    
-    allCollections.forEach(colName => {
-        let queryRef = db.collection(colName).where('companyId', '==', currentCompanyId).limit(50);
+    // المستمعون اللحظيون فقط للبيانات الحيوية الفورية (الشحنات والمحادثات)
+    const realtimeCollections = ['shipments', 'chat'];
+
+    realtimeCollections.forEach(colName => {
+        let queryRef = db.collection(colName).where('companyId', '==', currentCompanyId).limit(80);
         if (activeListeners[colName]) activeListeners[colName]();
 
         activeListeners[colName] = queryRef.onSnapshot(snapshot => {
-            appData[colName] = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+            const items = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+            if (colName === 'shipments') {
+                items.sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
+            } else {
+                items.sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
+            }
+            appData[colName] = items;
             scheduleSmartRender();
             if (colName === 'chat') {
                 renderChatMessages();
@@ -916,8 +1177,307 @@ function initRealtimeListeners() {
     }
 }
 
-function renderMemberSubscriptionsList() {
-    if (loggedInDriverName !== 'كرم عجاج') return;
+// ============================================================================
+// 4. تنبيهات الصيانة الاستباقية وتراخيص المركبات (#license-alert)
+// ============================================================================
+function checkFleetMaintenanceAlerts() {
+    const alertBanner = document.getElementById('license-alert');
+    if (!alertBanner) return;
+
+    const trucks = appData.trucks || [];
+    if (trucks.length === 0) {
+        alertBanner.style.display = 'none';
+        return;
+    }
+
+    const alerts = [];
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    trucks.forEach(t => {
+        const truckLabel = t.num || 'مركبة';
+        if (t.expiry) {
+            const expDate = new Date(t.expiry);
+            const diffDays = Math.ceil((expDate - today) / (1000 * 60 * 60 * 24));
+            if (diffDays < 0) {
+                alerts.push(`🚨 رخصة (${truckLabel}) منتهية منذ ${Math.abs(diffDays)} يوم!`);
+            } else if (diffDays <= 15) {
+                alerts.push(`⚠️ رخصة (${truckLabel}) تنتهي خلال ${diffDays} يوم (${t.expiry})`);
+            }
+        }
+        const currentKm = Number(t.km || 0);
+        const nextOilKm = Number(t.nextOil || 0);
+        if (nextOilKm > 0 && currentKm > 0) {
+            const remKm = nextOilKm - currentKm;
+            if (remKm <= 0) {
+                alerts.push(`🛢️ (${truckLabel}) تجاوزت موعد تغيير الزيت بـ ${Math.abs(remKm)} كم!`);
+            } else if (remKm <= 500) {
+                alerts.push(`🔧 اقترب موعد تغيير زيت (${truckLabel}) — متبقي ${remKm} كم`);
+            }
+        }
+    });
+
+    if (alerts.length > 0) {
+        alertBanner.innerHTML = alerts.join(' &nbsp;|&nbsp; ');
+        alertBanner.style.display = 'block';
+    } else {
+        alertBanner.style.display = 'none';
+    }
+}
+
+// ============================================================================
+// 5. ميزة «العودة بحمولة» الذكية (Smart Backhaul)
+// ============================================================================
+async function triggerSmartBackhaulCheck(shipment) {
+    if (!shipment || !shipment.address) return;
+    await fetchCollectionOnDemand('posts', false);
+
+    // استخراج كلمات مفتاحية من عنوان الوجهة (تجاهل الكلمات القصيرة)
+    const destKeywords = String(shipment.address)
+        .split(/[\s،,-]+/)
+        .map(w => w.trim())
+        .filter(w => w.length >= 3);
+
+    const pendingShipments = (appData.shipments || []).filter(s =>
+        String(s.id) !== String(shipment.id) &&
+        s.status === 'في الانتظار' &&
+        !s.assignedDriver
+    );
+
+    const matchingLoads = pendingShipments.filter(s => {
+        const hay = `${s.address || ''} ${s.item || ''}`;
+        return destKeywords.some(kw => hay.includes(kw));
+    });
+
+    const candidates = matchingLoads.length > 0 ? matchingLoads : pendingShipments.slice(0, 2);
+    if (candidates.length === 0) return;
+
+    let banner = document.getElementById('smart-backhaul-toast');
+    if (banner) banner.remove();
+
+    const firstLoad = candidates[0];
+    banner = document.createElement('div');
+    banner.id = 'smart-backhaul-toast';
+    banner.style.cssText = 'position:fixed; bottom:76px; left:12px; right:12px; max-width:460px; margin:0 auto; background:linear-gradient(135deg,#0f172a,#1e3a8a); color:#fff; border:2px solid #38bdf8; border-radius:14px; padding:12px 14px; z-index:10020; box-shadow:0 15px 35px rgba(0,0,0,0.45); font-size:11px;';
+    banner.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <strong style="color:#38bdf8; font-size:12px;">🔄 فرصة «العودة بحمولة» ذكية!</strong>
+            <button type="button" onclick="document.getElementById('smart-backhaul-toast').remove()" style="width:auto; padding:2px 8px; margin:0; background:rgba(255,255,255,0.15); color:#fff; border:none; border-radius:6px;">✕</button>
+        </div>
+        <p style="margin-bottom:8px; line-height:1.5;">توجد <strong>${candidates.length}</strong> حمولة متاحة لرحلة العودة قرب <strong>${escapeHTML(shipment.address)}</strong>:<br>
+        📦 <strong>${escapeHTML(firstLoad.item)}</strong> إلى (${escapeHTML(firstLoad.address)}) — الأجرة: <span style="color:#34d399; font-weight:bold;">${escapeHTML(firstLoad.price)} ج.م</span></p>
+        <div style="display:flex; gap:8px;">
+            <button type="button" onclick="claimBackhaulShipment('${escapeHTML(firstLoad.id)}')" style="flex:1; margin:0; padding:7px; background:linear-gradient(135deg,#10b981,#059669); color:#fff; border:none; border-radius:8px; font-weight:bold;">🚛 اقتناص حمولة العودة فوراً</button>
+            <button type="button" onclick="switchTab('shipments-tab'); document.getElementById('smart-backhaul-toast').remove();" style="width:auto; margin:0; padding:7px 10px; background:#334155; color:#fff; border:none; border-radius:8px;">عرض الكل</button>
+        </div>
+    `;
+    document.body.appendChild(banner);
+    if (window.CapacitorNative) CapacitorNative.vibrate(40);
+}
+
+async function claimBackhaulShipment(shipmentId) {
+    if (!loggedInDriverName) return;
+    await db.collection('shipments').doc(String(shipmentId)).set({
+        assignedDriver: loggedInDriverName,
+        status: 'في الطريق'
+    }, { merge: true });
+    const toast = document.getElementById('smart-backhaul-toast');
+    if (toast) toast.remove();
+    alert(`تم تعيين حمولة العودة (#${shipmentId}) لحسابك بنجاح! 🚛🚀`);
+}
+
+// ============================================================================
+// 6. حاسبة المسافة والتسعير الذكي (Leaflet + OSRM Routing)
+// ============================================================================
+function injectSmartPricingCalculator() {
+    const shipForm = document.getElementById('shipment-form');
+    if (!shipForm || document.getElementById('osrm-smart-calc-box')) return;
+
+    const box = document.createElement('div');
+    box.id = 'osrm-smart-calc-box';
+    box.style.cssText = 'background:var(--bg); border:1px dashed var(--accent); border-radius:10px; padding:10px; margin-bottom:10px;';
+    box.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <strong style="font-size:11px; color:var(--accent);">🧭 حاسبة المسافة والتسعير الذكي (OSRM)</strong>
+            <span style="font-size:9px; opacity:0.75;">تقدير الوقود والأجرة</span>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+            <input type="text" id="calc-origin-input" placeholder="نقطة الانطلاق (أو اتركه لموقعك GPS)" style="margin-bottom:4px; font-size:10px;">
+            <input type="text" id="calc-dest-input" placeholder="وجهة التسليم (مثال: الجيزة / الإسكندرية)" style="margin-bottom:4px; font-size:10px;">
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:6px;">
+            <input type="number" id="calc-fuel-rate" value="2.5" step="0.1" placeholder="تكلفة الوقود/كم (ج.م)" title="تكلفة الوقود لكل كيلومتر" style="margin-bottom:0; font-size:10px;">
+            <input type="number" id="calc-km-fare" value="12" step="0.5" placeholder="سعر الكيلومتر (ج.م)" title="سعر الكيلومتر المقترح" style="margin-bottom:0; font-size:10px;">
+        </div>
+        <button type="button" class="btn-main btn-sm" style="width:100%; margin:0;" onclick="calculateSmartOSRMPricing()">📐 احسب المسافة والتسعير واملأ الحقول</button>
+        <div id="osrm-calc-result" style="font-size:10px; margin-top:6px; color:var(--success); font-weight:bold;"></div>
+    `;
+
+    const priceInput = document.getElementById('ship-price');
+    if (priceInput && priceInput.parentNode === shipForm) {
+        shipForm.insertBefore(box, priceInput);
+    } else {
+        shipForm.prepend(box);
+    }
+}
+
+async function geocodePlaceEgypt(queryText) {
+    if (!queryText) return null;
+    if (queryText.includes(',')) {
+        const parts = queryText.split(',').map(Number);
+        if (parts.length === 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
+            return { lat: parts[0], lng: parts[1] };
+        }
+    }
+    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=eg&q=${encodeURIComponent(queryText)}`;
+    const res = await fetch(url);
+    const data = await res.json();
+    if (data && data.length > 0) {
+        return { lat: parseFloat(data[0].lat), lng: parseFloat(data[0].lon) };
+    }
+    return null;
+}
+
+async function calculateSmartOSRMPricing() {
+    const resultEl = document.getElementById('osrm-calc-result');
+    const originText = document.getElementById('calc-origin-input')?.value.trim() || currentGPS || '30.0444,31.2357';
+    const destText = document.getElementById('calc-dest-input')?.value.trim() || document.getElementById('ship-address')?.value.trim();
+    const fuelPerKm = Number(document.getElementById('calc-fuel-rate')?.value || 2.5);
+    const farePerKm = Number(document.getElementById('calc-km-fare')?.value || 12);
+
+    if (!destText) {
+        alert('أدخل عنوان الوجهة أولاً لحساب المسافة والتكلفة!');
+        return;
+    }
+
+    if (resultEl) resultEl.innerText = '⏳ جاري حساب المسار الفعلي عبر OSRM...';
+
+    try {
+        const [orig, dest] = await Promise.all([
+            geocodePlaceEgypt(originText),
+            geocodePlaceEgypt(destText)
+        ]);
+
+        if (!orig || !dest) {
+            if (resultEl) resultEl.innerText = '⚠️ تعذر تحديد إحداثيات أحد العناوين، اكتب اسم المدينة/المنطقة بوضوح.';
+            return;
+        }
+
+        const routeUrl = `https://router.project-osrm.org/route/v1/driving/${orig.lng},${orig.lat};${dest.lng},${dest.lat}?overview=false`;
+        const routeRes = await fetch(routeUrl);
+        const routeData = await routeRes.json();
+
+        if (!routeData.routes || routeData.routes.length === 0) {
+            if (resultEl) resultEl.innerText = '⚠️ لم يتم العثور على مسار بري بين النقطتين.';
+            return;
+        }
+
+        const distanceKm = Math.max(1, Math.round((routeData.routes[0].distance / 1000) * 10) / 10);
+        const durationMin = Math.round(routeData.routes[0].duration / 60);
+        const estFuelCost = Math.round(distanceKm * fuelPerKm);
+        const suggestedFare = Math.max(100, Math.round((distanceKm * farePerKm) / 10) * 10);
+
+        const fuelInput = document.getElementById('ship-fuel-cost');
+        const priceInput = document.getElementById('ship-price');
+        if (fuelInput) fuelInput.value = estFuelCost;
+        if (priceInput) priceInput.value = suggestedFare;
+
+        if (resultEl) {
+            resultEl.innerText = `✅ المسافة: ${distanceKm} كم (~${durationMin} دقيقة) | وقود متوقع: ${estFuelCost} ج.م | أجرة مقترحة: ${suggestedFare} ج.م`;
+        }
+    } catch (err) {
+        if (resultEl) resultEl.innerText = '❌ تعذر الاتصال بخدمة المسارات حالياً.';
+    }
+}
+
+// ============================================================================
+// 7. نموذج «إيصال حراري 88mm» للطباعة المحمولة (Full-HD 384px + QR)
+// ============================================================================
+function injectThermal88mmButton() {
+    const reportsTab = document.getElementById('reports-tab');
+    if (!reportsTab || document.getElementById('btn-export-thermal-88mm')) return;
+
+    const pdfBtn = reportsTab.querySelector('button[onclick="exportInvoiceAsPDF()"]');
+    if (pdfBtn && pdfBtn.parentNode) {
+        const thermalBtn = document.createElement('button');
+        thermalBtn.id = 'btn-export-thermal-88mm';
+        thermalBtn.type = 'button';
+        thermalBtn.className = 'btn-purple';
+        thermalBtn.innerHTML = '🧾 إيصال حراري 88mm (صورة للطباعة)';
+        thermalBtn.onclick = () => {
+            const selectedId = document.getElementById('invoice-select')?.value;
+            exportThermalReceipt88mm(selectedId);
+        };
+        pdfBtn.parentNode.insertBefore(thermalBtn, pdfBtn.nextSibling);
+    }
+}
+
+async function exportThermalReceipt88mm(shipmentId) {
+    const s = (appData.shipments || []).find(item => String(item.id) === String(shipmentId));
+    if (!s) {
+        alert('الرجاء اختيار شحنة صالحة أولاً!');
+        return;
+    }
+
+    let thermalBox = document.getElementById('hidden-thermal-88mm-area');
+    if (!thermalBox) {
+        thermalBox = document.createElement('div');
+        thermalBox.id = 'hidden-thermal-88mm-area';
+        document.body.appendChild(thermalBox);
+    }
+
+    thermalBox.style.cssText = 'position:fixed; left:-9999px; top:0; width:384px; background:#ffffff; color:#000000; padding:16px 14px; font-family:Tahoma, Arial, sans-serif; direction:rtl; border:2px solid #000000; box-sizing:border-box;';
+    const payLabel = s.paymentStatus === 'deferred' ? 'آجل (غير مسدد)' : 'مدفوع نقداً';
+    const trackUrl = `https://karamegy.github.io/Na2la/?track=${encodeURIComponent(s.id)}`;
+
+    thermalBox.innerHTML = `
+        <div style="text-align:center; border-bottom:2px dashed #000; padding-bottom:10px; margin-bottom:10px;">
+            <div style="font-size:20px; font-weight:900; letter-spacing:0.5px;">أسطورة الطريق للنقل</div>
+            <div style="font-size:12px; font-weight:bold; margin-top:2px;">Na2la TransportHub PRO</div>
+            <div style="font-size:11px; margin-top:4px;">إيصال شحن وتسليم رسمي (88mm)</div>
+        </div>
+        <div style="font-size:13px; line-height:1.75; font-weight:bold;">
+            <div style="display:flex; justify-content:space-between;"><span>رقم الإيصال:</span><span>#${escapeHTML(s.id)}</span></div>
+            <div style="display:flex; justify-content:space-between;"><span>التاريخ:</span><span>${escapeHTML(s.date || new Date().toLocaleDateString('ar-EG'))}</span></div>
+            <hr style="border:0; border-top:1px dashed #000; margin:6px 0;">
+            <div>العميل: ${escapeHTML(s.name || '-')}</div>
+            <div>الهاتف: ${escapeHTML(s.phone || '-')}</div>
+            <div>العنوان: ${escapeHTML(s.address || '-')}</div>
+            <div>الحمولة: ${escapeHTML(s.item || '-')}</div>
+            <div>السائق: ${escapeHTML(s.assignedDriver || 'غير محدد')}</div>
+            <hr style="border:0; border-top:2px solid #000; margin:8px 0;">
+            <div style="display:flex; justify-content:space-between; font-size:17px; font-weight:900;">
+                <span>إجمالي الأجرة:</span>
+                <span>${Number(s.price || 0).toLocaleString()} ج.م</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; font-size:12px; margin-top:4px;">
+                <span>حالة السداد:</span>
+                <span>${payLabel}</span>
+            </div>
+        </div>
+        <div style="text-align:center; margin-top:12px; padding-top:10px; border-top:2px dashed #000;">
+            <div id="thermal-qr-target" style="display:inline-block; padding:6px; background:#fff; border:1px solid #000;"></div>
+            <div style="font-size:10px; font-weight:bold; margin-top:6px;">امسح الكود لتتبع الشحنة مباشرة</div>
+            <div style="font-size:10px; margin-top:2px;">هاتف الإدارة: 01114099799</div>
+        </div>
+    `;
+
+    const qrTarget = document.getElementById('thermal-qr-target');
+    if (qrTarget && window.QRCode) {
+        new QRCode(qrTarget, { text: trackUrl, width: 120, height: 120, colorDark: '#000000', colorLight: '#ffffff' });
+    }
+
+    await new Promise(r => setTimeout(r, 150));
+    const canvasRender = await html2canvas(thermalBox, { useCORS: true, scale: 3, backgroundColor: '#ffffff' });
+    await saveNativeOrWebFile(canvasRender.toDataURL('image/png'), `thermal-88mm-${s.id}.png`, 'image/png');
+}
+
+// ============================================================================
+// باقي دوال الإدارة والاشتراكات والبروفايل والفواتير والمزامنة
+// ============================================================================
+async function renderMemberSubscriptionsList() {
+    if (!isVerifiedMasterAdmin()) return;
+    await fetchCollectionOnDemand('drivers', true);
     const query = (document.getElementById('member-sub-search')?.value || '').toLowerCase();
     const container = document.getElementById('members-subscriptions-container');
     if (!container) return;
@@ -968,7 +1528,7 @@ function renderCompanyAdminSubscriptionView() {
     const infoBox = document.getElementById('company-sub-info-box');
     if (!card || !infoBox) return;
 
-    if (loggedInDriverName !== 'كرم عجاج') {
+    if (!isVerifiedMasterAdmin()) {
         card.style.display = 'block';
         let currentDrv = getCurrentDriver();
         let plan = currentDrv.subPlan || 'monthly';
@@ -989,8 +1549,8 @@ function renderCompanyAdminSubscriptionView() {
 }
 
 function updateMemberSub(driverId) {
-    if (loggedInDriverName !== 'كرم عجاج') {
-        alert('عذراً، التحكم في الاشتراكات مخصص للماستر أدمن الأساسي (كرم عجاج) فقط.');
+    if (!isVerifiedMasterAdmin()) {
+        alert('عذراً، التحكم في الاشتراكات مخصص للماستر أدمن الأساسي فقط.');
         return;
     }
     let driver = (appData.drivers || []).find(d => String(d.id) === String(driverId));
@@ -1019,10 +1579,11 @@ async function verifyAndUpdateUserRole(driverName) {
         const snapshot = await db.collection('drivers').where('companyId', '==', currentCompanyId).limit(50).get();
         let matchedUser = null;
         snapshot.forEach(doc => {
-            if (doc.data().name === driverName) matchedUser = doc.data();
+            if (doc.data().name === driverName) matchedUser = { id: doc.id, ...doc.data() };
         });
 
         if (matchedUser) {
+            verifiedUserProfile = matchedUser;
             let freshRole = matchedUser.role || 'سائق';
             if (matchedUser.name === 'كرم عجاج' || freshRole === 'admin' || freshRole === 'مدير نظام' || freshRole === 'مدير مساعد') {
                 currentUserRole = 'admin';
@@ -1033,7 +1594,7 @@ async function verifyAndUpdateUserRole(driverName) {
             }
             localStorage.setItem('current_user_role', currentUserRole);
             const userRoleBadge = document.getElementById('user-role-badge');
-            if(userRoleBadge) userRoleBadge.innerText = `حساب: ${loggedInDriverName} (${currentUserRole})`;
+            if (userRoleBadge) userRoleBadge.innerText = `حساب: ${loggedInDriverName} (${currentUserRole})`;
             setupNavigation();
             if (currentUserRole === 'admin') setAdminUIMode();
             else if (currentUserRole === 'supervisor') setSupervisorUIMode();
@@ -1045,6 +1606,8 @@ async function verifyAndUpdateUserRole(driverName) {
 }
 
 auth.onAuthStateChanged(async user => {
+    if (await checkAndRenderPublicTrackingMode()) return;
+
     const savedRole = localStorage.getItem('current_user_role');
     const savedName = localStorage.getItem('logged_in_driver_name');
     if ((user || savedName) && savedRole && savedName) {
@@ -1052,20 +1615,28 @@ auth.onAuthStateChanged(async user => {
         currentUserRole = savedRole;
         loggedInDriverName = savedName;
         currentCompanyId = localStorage.getItem('current_company_id') || 'company_main';
-        
+
         await verifyAndUpdateUserRole(loggedInDriverName);
         setupNavigation();
         if (currentUserRole === 'admin') setAdminUIMode();
         else if (currentUserRole === 'supervisor') setSupervisorUIMode();
         else setDriverUIMode();
+        await preloadCoreCollections();
         render();
         initRealtimeListeners();
     } else {
         document.getElementById('lock-screen').style.display = 'flex';
+        injectOneTapBiometricLoginButton();
     }
 });
 
 window.addEventListener('DOMContentLoaded', async () => {
+    injectSmartPricingCalculator();
+    injectThermal88mmButton();
+    injectOneTapBiometricLoginButton();
+
+    if (await checkAndRenderPublicTrackingMode()) return;
+
     const savedRole = localStorage.getItem('current_user_role');
     const savedName = localStorage.getItem('logged_in_driver_name');
     if (savedRole && savedName) {
@@ -1073,14 +1644,15 @@ window.addEventListener('DOMContentLoaded', async () => {
         loggedInDriverName = savedName;
         currentCompanyId = localStorage.getItem('current_company_id') || 'company_main';
         document.getElementById('lock-screen').style.display = 'none';
-        
+
         await verifyAndUpdateUserRole(loggedInDriverName);
         const userRoleBadge = document.getElementById('user-role-badge');
-        if(userRoleBadge) userRoleBadge.innerText = `حساب: ${loggedInDriverName} (${currentUserRole})`;
+        if (userRoleBadge) userRoleBadge.innerText = `حساب: ${loggedInDriverName} (${currentUserRole})`;
         setupNavigation();
         if (currentUserRole === 'admin') setAdminUIMode();
         else if (currentUserRole === 'supervisor') setSupervisorUIMode();
         else setDriverUIMode();
+        await preloadCoreCollections();
         render();
         initRealtimeListeners();
     }
@@ -1089,7 +1661,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 
 function updateRSSTickerText() {
     const txt = document.getElementById('rss-ticker-input').value.trim();
-    if(!txt) { alert('الرجاء كتابة نص الشريط الإخباري الجديد!'); return; }
+    if (!txt) { alert('الرجاء كتابة نص الشريط الإخباري الجديد!'); return; }
     appData.newsText = txt;
     db.collection('systemSettings').doc('config').set({ newsText: txt }, { merge: true });
     renderRSSTicker();
@@ -1097,22 +1669,47 @@ function updateRSSTickerText() {
     alert('تم تحديث شريط الأخبار والإعلانات سحابياً بنجاح! 📻🚀');
 }
 
+// استبدال <marquee> القديم بحركة CSS حديثة 60fps تلقائياً
 function renderRSSTicker() {
-    const marquee = document.getElementById('news-ticker-marquee');
-    if(marquee) marquee.innerText = appData.newsText;
+    const tickerBox = document.querySelector('.news-ticker');
+    if (!tickerBox) return;
+
+    if (!document.getElementById('na2la-smooth-ticker-style')) {
+        const st = document.createElement('style');
+        st.id = 'na2la-smooth-ticker-style';
+        st.textContent = `
+            @keyframes na2laTickerScroll {
+                0% { transform: translateX(-100%); }
+                100% { transform: translateX(100%); }
+            }
+            .na2la-smooth-ticker-track {
+                display: inline-block;
+                white-space: nowrap;
+                font-weight: bold;
+                will-change: transform;
+                animation: na2laTickerScroll 22s linear infinite;
+            }
+            .news-ticker:hover .na2la-smooth-ticker-track {
+                animation-play-state: paused;
+            }
+        `;
+        document.head.appendChild(st);
+    }
+
+    tickerBox.innerHTML = `<div class="na2la-smooth-ticker-track" id="news-ticker-marquee">${escapeHTML(appData.newsText)}</div>`;
 }
 
 function updateGlobalChatNotificationBadge() {
     let messages = appData.chat || [];
     let unreadCount = messages.filter(m => m.sender !== loggedInDriverName && !m.sender.includes(loggedInDriverName)).length;
     const badgeEl = document.getElementById('global-chat-notif-badge');
-    if(badgeEl) {
+    if (badgeEl) {
         badgeEl.innerText = unreadCount;
         badgeEl.style.display = unreadCount > 0 ? 'inline-block' : 'none';
     }
 }
 
-function finishSuccessfulLogin() {
+async function finishSuccessfulLogin() {
     if (loggedInDriverName === 'كرم عجاج') currentUserRole = 'admin';
     localStorage.setItem('current_user_role', currentUserRole);
     localStorage.setItem('logged_in_driver_name', loggedInDriverName);
@@ -1120,14 +1717,16 @@ function finishSuccessfulLogin() {
     viewingProfileName = null;
     document.getElementById('lock-screen').style.display = 'none';
     document.getElementById('user-role-badge').innerText = `حساب: ${loggedInDriverName} (${currentUserRole})`;
-    
+
     setupNavigation();
     if (currentUserRole === 'admin') setAdminUIMode();
     else if (currentUserRole === 'supervisor') setSupervisorUIMode();
     else setDriverUIMode();
-    
+
+    await preloadCoreCollections();
     render();
     initRealtimeListeners();
+    notifyNa2laBotSync();
     alert('تم الاتصال بالسحابة الموثقة والتحقق من الحساب بنجاح 🚀👆🔐');
 }
 
@@ -1136,15 +1735,14 @@ function setupNavigation() {
     const headerCompaniesBtn = document.getElementById('header-companies-btn');
     const bottomBiometricBtn = document.getElementById('bottom-biometric-btn');
 
-    const currentDriverName = String(loggedInDriverName || localStorage.getItem('logged_in_driver_name') || '').trim();
-    const isMasterAdmin = (currentDriverName === 'كرم عجاج');
+    const isMasterAdmin = isVerifiedMasterAdmin();
 
     if (headerCompaniesBtn) headerCompaniesBtn.style.display = isMasterAdmin ? 'inline-block' : 'none';
     if (bottomBiometricBtn) bottomBiometricBtn.style.display = isMasterAdmin ? 'flex' : 'none';
 
     if (currentUserRole === 'admin') {
         nav.innerHTML = `
-            <button type="button" class="active" onclick="switchTab('crud-tab', this); toggleSidebar();" style="background:var(--danger); color:white;">⚙️ الإدارة والتحكم V10</button>
+            <button type="button" class="active" onclick="switchTab('crud-tab', this); toggleSidebar();" style="background:var(--danger); color:white;">⚙️ الإدارة والتحكم V11</button>
             
             ${isMasterAdmin ? `
                 <button type="button" onclick="switchTab('companies-tab', this); toggleSidebar();" style="background:var(--purple); color:white;">🏢 إدارة الشركات</button>
@@ -1191,21 +1789,30 @@ function setupNavigation() {
     }
 }
 
-function changeAdminPinPrompt() {
+async function changeAdminPinPrompt() {
+    let adminDrv = (appData.drivers || []).find(d => d.name === loggedInDriverName);
     const currentPass = prompt('أدخل كلمة السر (رمز PIN) الحالية للتأكيد:');
-    if (currentPass === storedPin || currentUserRole === 'admin' || currentUserRole === 'supervisor') {
-        const newPass = prompt('أدخل كلمة السر الجديدة (رمز PIN):');
-        if (newPass && newPass.trim() !== '') {
-            storedPin = newPass;
-            let adminDrv = (appData.drivers || []).find(d => d.name === loggedInDriverName);
-            if (adminDrv) { 
-                adminDrv.pin = newPass; 
-                db.collection('drivers').doc(String(adminDrv.id)).set(adminDrv, { merge: true });
-            }
-            alert('تم تغيير كلمة السر بنجاح!');
-        }
-    } else {
+    if (!currentPass) return;
+
+    const isPinValid = adminDrv ? (String(adminDrv.pin) === currentPass.trim()) : (currentUserRole === 'admin');
+    if (!isPinValid) {
         alert('كلمة السر الحالية غير صحيحة!');
+        return;
+    }
+
+    const newPass = prompt('أدخل كلمة السر الجديدة (رمز PIN لا يقل عن 6 أحرف/أرقام):');
+    if (newPass && newPass.trim().length >= 6) {
+        const cleanNewPin = newPass.trim();
+        if (adminDrv) {
+            adminDrv.pin = cleanNewPin;
+            await db.collection('drivers').doc(String(adminDrv.id)).set({ pin: cleanNewPin }, { merge: true });
+        }
+        if (auth.currentUser && auth.currentUser.updatePassword) {
+            await auth.currentUser.updatePassword(cleanNewPin + '_Na2laSecure2026!').catch(() => {});
+        }
+        alert('تم تغيير كلمة السر ومزامنتها سحابياً بنجاح! 🔐');
+    } else if (newPass !== null) {
+        alert('يرجى إدخال رمز PIN مكون من 6 أرقام أو أحرف على الأقل لضمان الأمان.');
     }
 }
 
@@ -1213,11 +1820,11 @@ function changeUserPinByAdmin(id) {
     if (currentUserRole !== 'admin' && currentUserRole !== 'supervisor') return;
     const targetUser = (appData.drivers || []).find(d => String(d.id) === String(id));
     if (!targetUser) return;
-    
+
     const newPin = prompt(`أدخل رمز الدخول (PIN) الجديد للحساب (${targetUser.name}):`);
     if (newPin && newPin.trim() !== '') {
-        targetUser.pin = newPin;
-        db.collection('drivers').doc(String(targetUser.id)).set(targetUser, { merge: true });
+        targetUser.pin = newPin.trim();
+        db.collection('drivers').doc(String(targetUser.id)).set({ pin: targetUser.pin }, { merge: true });
         alert(`تم تحديث كلمة المرور للحساب (${targetUser.name}) بنجاح! 🔐`);
     }
 }
@@ -1226,23 +1833,31 @@ function openVisitorBooking() { document.getElementById('visitor-booking-contain
 function closeVisitorBooking() { document.getElementById('visitor-booking-container').style.display = 'none'; }
 function openDriverRegister() { document.getElementById('driver-register-container').style.display = 'flex'; }
 function closeDriverRegister() { document.getElementById('driver-register-container').style.display = 'none'; }
-function openAddDeferredModal() { 
+function openAddDeferredModal() {
     if (currentUserRole !== 'admin') return;
-    document.getElementById('addDeferredModal').style.display = 'flex'; 
+    document.getElementById('addDeferredModal').style.display = 'flex';
 }
-function openModal(modalId) { 
-    document.getElementById(modalId).style.display = 'flex'; 
-    if(modalId === 'driversCommunityModal') renderCommunityPosts();
+async function openModal(modalId) {
+    document.getElementById(modalId).style.display = 'flex';
+    if (modalId === 'driversCommunityModal') {
+        await fetchCollectionOnDemand('communityPosts', true);
+        renderCommunityPosts();
+    }
 }
 function closeModal(modalId) { document.getElementById(modalId).style.display = 'none'; }
 
-function openStatDetailModal(type) {
+async function openStatDetailModal(type) {
     const modal = document.getElementById('statDetailModal');
     const titleEl = document.getElementById('stat-modal-title');
     const bodyEl = document.getElementById('stat-modal-body');
     modal.style.display = 'flex';
-    bodyEl.innerHTML = '';
+    bodyEl.innerHTML = '<p style="text-align:center; opacity:0.7;">⏳ جاري تحميل التفاصيل...</p>';
 
+    if (type === 'net_profit') await fetchCollectionOnDemand('expenses', false);
+    if (type === 'cash') await fetchCollectionOnDemand('treasury', false);
+    if (type === 'debts') await fetchCollectionOnDemand('deferredInvoices', false);
+
+    bodyEl.innerHTML = '';
     let shipments = appData.shipments || [];
     let treasury = appData.treasury || [];
     let expenses = appData.expenses || [];
@@ -1252,7 +1867,7 @@ function openStatDetailModal(type) {
         titleEl.innerText = '📦 تفاصيل الشحنات والرحلات';
         let html = `<div class="table-responsive"><table><thead><tr><th>العميل</th><th>الحمولة</th><th>الأجرة</th><th>الحالة</th><th>الإجراء</th></tr></thead><tbody>`;
         shipments.forEach(s => {
-            let defBtnModal = (currentUserRole === 'admin') ? `<button type="button" class="btn-main btn-sm" style="background:#3b82f6; padding:2px 6px; font-size:9px;" onclick="convertToDeferred('${s.id}')">⏳ أجل</button>` : '';
+            let defBtnModal = (currentUserRole === 'admin') ? `<button type="button" class="btn-main btn-sm" style="background:#3b82f6; padding:2px 6px; font-size:9px;" onclick="convertToDeferred('${escapeHTML(s.id)}')">⏳ أجل</button>` : '';
             html += `<tr><td>${escapeHTML(s.name || '-')}</td><td>${escapeHTML(s.item || '-')}</td><td>${escapeHTML(s.price || 0)} ج.م</td><td><span class="badge bg-${s.status === 'مكتملة' ? 'delivered' : 'pending'}">${escapeHTML(s.status)}</span></td><td>${defBtnModal}</td></tr>`;
         });
         html += `</tbody></table></div>`;
@@ -1296,7 +1911,7 @@ function openStatDetailModal(type) {
         let html = `<p style="margin-bottom:8px; font-weight:bold;">إجمالي الديون والآجل المستحق: <span style="color:var(--danger);">${totalDef} ج.م</span></p>`;
         html += `<div class="table-responsive"><table><thead><tr><th>رقم الفاتورة / العميل</th><th>الهاتف</th><th>المبلغ المستحق</th><th>الحالة</th></tr></thead><tbody>`;
         deferredInvoices.forEach(inv => {
-            if(inv.status !== 'paid') {
+            if (inv.status !== 'paid') {
                 html += `<tr><td>${escapeHTML(inv.invoiceId)} - ${escapeHTML(inv.clientName)}</td><td>${escapeHTML(inv.clientPhone || '-')}</td><td style="color:var(--danger); font-weight:bold;">${escapeHTML(inv.remainingAmount)} ج.م</td><td><span class="badge bg-pending">${escapeHTML(inv.status)}</span></td></tr>`;
             }
         });
@@ -1305,17 +1920,20 @@ function openStatDetailModal(type) {
     }
 }
 
-function lockSystem() { 
-    currentUserRole = ''; 
+function lockSystem() {
+    currentUserRole = '';
+    verifiedUserProfile = null;
     localStorage.removeItem('current_user_role');
     localStorage.removeItem('logged_in_driver_name');
     localStorage.removeItem('current_company_id');
     localStorage.removeItem('na2la_active_session');
     viewingProfileName = null;
     auth.signOut();
-    document.getElementById('lock-screen').style.display = 'flex'; 
-    document.getElementById('login-identifier').value = ''; 
-    document.getElementById('login-pin-input').value = ''; 
+    document.getElementById('lock-screen').style.display = 'flex';
+    document.getElementById('login-identifier').value = '';
+    document.getElementById('login-pin-input').value = '';
+    injectOneTapBiometricLoginButton();
+    notifyNa2laBotSync();
 }
 
 function setAdminUIMode() {
@@ -1382,9 +2000,9 @@ function initMap() {
     targetList.forEach(s => {
         if (s.gps) {
             const coords = s.gps.split(',');
-            if(coords.length === 2) {
+            if (coords.length === 2) {
                 L.marker([parseFloat(coords[0]), parseFloat(coords[1])]).addTo(leafletMap)
-                 .bindPopup(`<b>${escapeHTML(s.name)}</b><br>${escapeHTML(s.item)} (${escapeHTML(s.status)})`);
+                    .bindPopup(`<b>${escapeHTML(s.name)}</b><br>${escapeHTML(s.item)} (${escapeHTML(s.status)})`);
             }
         }
     });
@@ -1426,7 +2044,7 @@ async function captureGPS() {
             lastTimestamp = now;
             currentGPS = `${lat},${lng}`;
             document.getElementById('gps-status').innerText = 'تم التحديد بدقة وثبات ✅';
-        }, (err) => { 
+        }, () => {
             document.getElementById('gps-status').innerText = 'فشل التحديد ❌';
         }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
     }
@@ -1446,7 +2064,7 @@ async function captureVisitorGPS() {
         navigator.geolocation.getCurrentPosition(pos => {
             visitorGPS = `${pos.coords.latitude},${pos.coords.longitude}`;
             document.getElementById('vis-gps-status').innerText = 'تم تحديد موقعك بدقة وثبات ✅';
-        }, () => { 
+        }, () => {
             document.getElementById('vis-gps-status').innerText = 'فشل التحديد ❌';
         }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
     }
@@ -1475,45 +2093,87 @@ if (canvas) {
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
     canvas.addEventListener('mousedown', startDrawing); canvas.addEventListener('mousemove', draw); canvas.addEventListener('mouseup', stopDrawing);
-    canvas.addEventListener('touchstart', (e) => { startDrawing(e.touches[0]); e.preventDefault(); }, {passive: false});
-    canvas.addEventListener('touchmove', (e) => { draw(e.touches[0]); e.preventDefault(); }, {passive: false});
+    canvas.addEventListener('touchstart', (e) => { startDrawing(e.touches[0]); e.preventDefault(); }, { passive: false });
+    canvas.addEventListener('touchmove', (e) => { draw(e.touches[0]); e.preventDefault(); }, { passive: false });
     canvas.addEventListener('touchend', stopDrawing);
 }
-function startDrawing(e) { isDrawing = true; if(!ctx) return; ctx.beginPath(); const rect = canvas.getBoundingClientRect(); ctx.moveTo(e.clientX - rect.left, e.clientY - rect.top); }
+function startDrawing(e) { isDrawing = true; if (!ctx) return; ctx.beginPath(); const rect = canvas.getBoundingClientRect(); ctx.moveTo(e.clientX - rect.left, e.clientY - rect.top); }
 function draw(e) { if (!isDrawing || !ctx) return; const rect = canvas.getBoundingClientRect(); ctx.lineTo(e.clientX - rect.left, e.clientY - rect.top); ctx.stroke(); }
 function stopDrawing() { isDrawing = false; }
-function clearSignature() { if(ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height); }
+function clearSignature() { if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height); }
 
-function switchTab(tabId, btn) {
-    if (tabId === 'biometric-tab' && loggedInDriverName !== 'كرم عجاج') return;
-    if (tabId === 'companies-tab' && loggedInDriverName !== 'كرم عجاج') return;
+async function switchTab(tabId, btn) {
+    if (tabId === 'biometric-tab' && !isVerifiedMasterAdmin()) return;
+    if (tabId === 'companies-tab' && !isVerifiedMasterAdmin()) return;
     if ((tabId === 'consolidated-invoices-tab' || tabId === 'deferred-invoices-tab') && currentUserRole !== 'admin') return;
 
     document.querySelectorAll('.app-section').forEach(s => s.classList.remove('active'));
     document.querySelectorAll('.sidebar-nav-list button').forEach(b => b.classList.remove('active'));
     document.querySelectorAll('.bottom-nav-btn').forEach(b => b.classList.remove('active'));
-    
+
     const targetSection = document.getElementById(tabId);
     if (targetSection) targetSection.classList.add('active');
-    if(btn) btn.classList.add('active');
+    if (btn) btn.classList.add('active');
 
-    if(tabId === 'map-tab') setTimeout(initMap, 200);
-    if(tabId === 'biometric-tab') renderBiometricManagementTable();
-    if(tabId === 'reports-tab') {
+    // التحميل عند الطلب (Lazy Loading) للأقسام غير اللحظية
+    if (tabId === 'map-tab') setTimeout(initMap, 200);
+    if (tabId === 'biometric-tab') renderBiometricManagementTable();
+    if (tabId === 'reports-tab') {
+        injectThermal88mmButton();
         updateInvoiceDropdown();
         renderMemberSubscriptionsList();
         renderAdminPendingCashRequests();
         renderCompanyAdminSubscriptionView();
     }
-    if(tabId === 'companies-tab') renderCompaniesManagementTable();
-    if(tabId === 'consolidated-invoices-tab') renderConsolidatedInvoicesSection();
-    if(tabId === 'deferred-invoices-tab') loadDeferredInvoicesTable();
-    if(tabId === 'crud-tab' && (currentUserRole === 'admin' || currentUserRole === 'supervisor')) renderCRUDTable();
-    if(tabId === 'drivers-monitor-tab') renderDriversMonitor();
-    if(tabId === 'account-tab') renderMyAccount();
-    if(tabId === 'public-feed-tab') renderPublicPosts();
-    if(tabId === 'drivers-tab') renderDriversListTable();
-    if(tabId === 'chat-tab') renderChatAccountsList();
+    if (tabId === 'companies-tab') renderCompaniesManagementTable();
+    if (tabId === 'consolidated-invoices-tab') {
+        await fetchCollectionOnDemand('consolidatedInvoices', false);
+        renderConsolidatedInvoicesSection();
+    }
+    if (tabId === 'deferred-invoices-tab') {
+        await fetchCollectionOnDemand('deferredInvoices', false);
+        loadDeferredInvoicesTable();
+    }
+    if (tabId === 'crud-tab' && (currentUserRole === 'admin' || currentUserRole === 'supervisor')) {
+        await fetchCollectionOnDemand('drivers', false);
+        renderCRUDTable();
+    }
+    if (tabId === 'drivers-monitor-tab') {
+        await fetchCollectionOnDemand('drivers', false);
+        renderDriversMonitor();
+    }
+    if (tabId === 'account-tab') {
+        await fetchCollectionOnDemand('drivers', false);
+        renderMyAccount();
+    }
+    if (tabId === 'public-feed-tab') {
+        await fetchCollectionOnDemand('posts', false);
+        renderPublicPosts();
+    }
+    if (tabId === 'drivers-tab') {
+        await fetchCollectionOnDemand('drivers', false);
+        renderDriversListTable();
+    }
+    if (tabId === 'chat-tab') {
+        await fetchCollectionOnDemand('drivers', false);
+        renderChatAccountsList();
+    }
+    if (tabId === 'treasury-tab') {
+        await fetchCollectionOnDemand('treasury', false);
+        renderTreasuryList();
+    }
+    if (tabId === 'fleet-tab') {
+        await Promise.all([fetchCollectionOnDemand('trucks', false), fetchCollectionOnDemand('docs', false)]);
+        renderTrucksList();
+        renderDocsList();
+    }
+    if (tabId === 'expenses-tab') {
+        await fetchCollectionOnDemand('expenses', false);
+        renderExpensesList();
+    }
+    if (tabId === 'customers-tab') {
+        renderCustomersList();
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -1527,34 +2187,127 @@ function handleDocImage(input) {
     if (input.files[0]) compressImage(input.files[0], 1200, 1000, 0.9, url => { input.dataset.compressedSrc = url; });
 }
 
+function renderTreasuryList() {
+    const tbody = document.getElementById('treasury-list');
+    if (!tbody) return;
+    tbody.innerHTML = '';
+    (appData.treasury || []).forEach(t => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+            <td>${t.type === 'in' ? '<span style="color:var(--success); font-weight:bold;">إيداع (+)</span>' : '<span style="color:var(--danger); font-weight:bold;">سحب (-)</span>'}</td>
+            <td>${Number(t.amount || 0).toLocaleString()} ج.م</td>
+            <td>${escapeHTML(t.desc || '-')}</td>
+            <td>${escapeHTML(t.date || '-')}</td>
+            <td><button type="button" class="btn-warning btn-sm" onclick="editTreasury('${escapeHTML(t.id)}')">✏️</button> <button type="button" class="btn-danger btn-sm" onclick="deleteTreasury('${escapeHTML(t.id)}')">🗑️</button></td>
+        `;
+        tbody.appendChild(tr);
+    });
+}
+
 function editTreasury(id) {
     let t = (appData.treasury || []).find(item => String(item.id) === String(id));
-    if(!t) return;
+    if (!t) return;
     let newDesc = prompt('تعديل بيان الخزينة:', t.desc);
     let newAmount = prompt('تعديل المبلغ:', t.amount);
-    if(newDesc !== null && newAmount !== null && !isNaN(newAmount)) {
+    if (newDesc !== null && newAmount !== null && !isNaN(newAmount)) {
         t.desc = newDesc; t.amount = Number(newAmount);
-        db.collection('treasury').doc(String(t.id)).set(t, { merge: true });
+        db.collection('treasury').doc(String(t.id)).set(t, { merge: true }).then(() => {
+            renderTreasuryList();
+            render();
+        });
     }
 }
 
 function deleteTreasury(id) {
-    if(confirm('هل أنت متأكد من حذف هذه الحركة النقدية؟')) db.collection('treasury').doc(String(id)).delete();
+    if (confirm('هل أنت متأكد من حذف هذه الحركة النقدية؟')) {
+        db.collection('treasury').doc(String(id)).delete().then(() => {
+            appData.treasury = (appData.treasury || []).filter(t => String(t.id) !== String(id));
+            renderTreasuryList();
+            render();
+        });
+    }
+}
+
+function renderTrucksList() {
+    const tbody = document.getElementById('trucks-list');
+    if (!tbody) return;
+    tbody.innerHTML = '';
+    (appData.trucks || []).forEach(t => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+            <td><strong>${escapeHTML(t.num || '-')}</strong></td>
+            <td>${escapeHTML(t.driver || '-')}</td>
+            <td>${Number(t.km || 0).toLocaleString()}</td>
+            <td>${Number(t.nextOil || 0).toLocaleString()}</td>
+            <td>${escapeHTML(t.expiry || '-')}</td>
+        `;
+        tbody.appendChild(tr);
+    });
+    checkFleetMaintenanceAlerts();
+}
+
+function renderExpensesList() {
+    const tbody = document.getElementById('expenses-list');
+    if (!tbody) return;
+    tbody.innerHTML = '';
+    (appData.expenses || []).forEach(e => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+            <td>${escapeHTML(e.title || '-')}</td>
+            <td style="color:var(--danger); font-weight:bold;">${Number(e.amount || 0).toLocaleString()} ج.م</td>
+            <td>${escapeHTML(e.date || '-')}</td>
+            <td><button type="button" class="btn-warning btn-sm" onclick="editExpense('${escapeHTML(e.id)}')">✏️</button> <button type="button" class="btn-danger btn-sm" onclick="deleteExpense('${escapeHTML(e.id)}')">🗑️</button></td>
+        `;
+        tbody.appendChild(tr);
+    });
+}
+
+function renderCustomersList() {
+    const tbody = document.getElementById('customers-list');
+    if (!tbody) return;
+    tbody.innerHTML = '';
+    const mapByClient = {};
+    (appData.shipments || []).forEach(s => {
+        const key = (s.phone || s.name || '').trim();
+        if (!key) return;
+        if (!mapByClient[key]) mapByClient[key] = { name: s.name || 'عميل', phone: s.phone || '', count: 0 };
+        mapByClient[key].count += 1;
+    });
+    Object.values(mapByClient).forEach(c => {
+        const waPhone = c.phone ? (c.phone.startsWith('0') ? '2' + c.phone : c.phone) : '';
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+            <td><strong>${escapeHTML(c.name)}</strong></td>
+            <td>${escapeHTML(c.phone || '-')}</td>
+            <td>${c.count}</td>
+            <td>${waPhone ? `<a href="https://wa.me/${escapeHTML(waPhone)}" target="_blank" class="btn-success btn-sm" style="text-decoration:none;">واتساب 💬</a>` : '-'}</td>
+        `;
+        tbody.appendChild(tr);
+    });
 }
 
 function editExpense(id) {
     let e = (appData.expenses || []).find(item => String(item.id) === String(id));
-    if(!e) return;
+    if (!e) return;
     let newTitle = prompt('تعديل بيان المصروف:', e.title);
     let newAmount = prompt('تعديل المبلغ:', e.amount);
-    if(newTitle !== null && newAmount !== null && !isNaN(newAmount)) {
+    if (newTitle !== null && newAmount !== null && !isNaN(newAmount)) {
         e.title = newTitle; e.amount = Number(newAmount);
-        db.collection('expenses').doc(String(e.id)).set(e, { merge: true });
+        db.collection('expenses').doc(String(e.id)).set(e, { merge: true }).then(() => {
+            renderExpensesList();
+            render();
+        });
     }
 }
 
 function deleteExpense(id) {
-    if(confirm('هل أنت متأكد من حذف هذا المصروف؟')) db.collection('expenses').doc(String(id)).delete();
+    if (confirm('هل أنت متأكد من حذف هذا المصروف؟')) {
+        db.collection('expenses').doc(String(id)).delete().then(() => {
+            appData.expenses = (appData.expenses || []).filter(e => String(e.id) !== String(id));
+            renderExpensesList();
+            render();
+        });
+    }
 }
 
 function saveNewDeferredInvoice() {
@@ -1571,14 +2324,18 @@ function saveNewDeferredInvoice() {
     if (!invoiceId || !clientName || isNaN(totalAmount) || !dueDate) return;
 
     const newId = String(Date.now());
-    db.collection('deferredInvoices').doc(newId).set({
+    const newDoc = {
         id: newId, companyId: currentCompanyId, invoiceId, clientName, clientPhone,
         totalAmount, paidAmount, remainingAmount, dueDate,
         status: remainingAmount <= 0 ? 'paid' : 'pending',
         notes, issueDate: new Date().toISOString().split('T')[0]
-    }).then(() => {
+    };
+    db.collection('deferredInvoices').doc(newId).set(newDoc).then(() => {
+        appData.deferredInvoices = [newDoc, ...(appData.deferredInvoices || [])];
         document.getElementById('deferred-invoice-form').reset();
         closeModal('addDeferredModal');
+        loadDeferredInvoicesTable();
+        render();
         alert('تم حفظ الفاتورة الآجلة بنجاح! ⏳🚀');
     });
 }
@@ -1646,9 +2403,9 @@ function loadDeferredInvoicesTable() {
     });
 
     tableBody.innerHTML = html || `<tr><td colspan="6" style="text-align:center; opacity:0.7; padding:12px;">لا توجد فواتير آجلة مطابقة.</td></tr>`;
-    if(document.getElementById('totalDeferred')) document.getElementById('totalDeferred').innerText = totalDef.toLocaleString() + " ج.م";
-    if(document.getElementById('totalOverdue')) document.getElementById('totalOverdue').innerText = totalOvr.toLocaleString() + " ج.م";
-    if(document.getElementById('totalCollected')) document.getElementById('totalCollected').innerText = totalCol.toLocaleString() + " ج.م";
+    if (document.getElementById('totalDeferred')) document.getElementById('totalDeferred').innerText = totalDef.toLocaleString() + " ج.م";
+    if (document.getElementById('totalOverdue')) document.getElementById('totalOverdue').innerText = totalOvr.toLocaleString() + " ج.م";
+    if (document.getElementById('totalCollected')) document.getElementById('totalCollected').innerText = totalCol.toLocaleString() + " ج.م";
 }
 
 function populateDeferredPrintArea(inv) {
@@ -1715,20 +2472,27 @@ function recordDeferredPayment(id) {
         inv.paidAmount = Number(inv.paidAmount || 0) + Number(payAmount);
         inv.remainingAmount = Math.max(0, inv.totalAmount - inv.paidAmount);
         if (inv.remainingAmount === 0) inv.status = 'paid';
-        db.collection('deferredInvoices').doc(String(inv.id)).set(inv, { merge: true });
+        db.collection('deferredInvoices').doc(String(inv.id)).set(inv, { merge: true }).then(() => {
+            loadDeferredInvoicesTable();
+            render();
+        });
     }
 }
 
 function deleteDeferredInvoice(id) {
     if (currentUserRole === 'admin' && confirm('هل أنت متأكد من حذف هذه الفاتورة الآجلة؟')) {
-        db.collection('deferredInvoices').doc(String(id)).delete();
+        db.collection('deferredInvoices').doc(String(id)).delete().then(() => {
+            appData.deferredInvoices = (appData.deferredInvoices || []).filter(i => String(i.id) !== String(id));
+            loadDeferredInvoicesTable();
+            render();
+        });
     }
 }
 
 function renderConsolidatedInvoicesSection() {
     if (currentUserRole !== 'admin') return;
     const container = document.getElementById('con-shipments-checkboxes');
-    if(!container) return;
+    if (!container) return;
     container.innerHTML = '';
     (appData.shipments || []).forEach(s => {
         let div = document.createElement('div');
@@ -1744,23 +2508,26 @@ function saveConsolidatedInvoice() {
     const clientName = document.getElementById('con-client-name').value.trim();
     const notes = document.getElementById('con-notes').value.trim();
     const checkboxes = document.querySelectorAll('#con-shipments-checkboxes input[type="checkbox"]:checked');
-    if(!clientName || checkboxes.length === 0) return;
+    if (!clientName || checkboxes.length === 0) return;
 
     let selectedShipmentIds = [], totalAmount = 0;
     checkboxes.forEach(chk => {
         let sId = String(chk.value);
         selectedShipmentIds.push(sId);
         let found = (appData.shipments || []).find(s => String(s.id) === sId);
-        if(found) totalAmount += Number(found.price || 0);
+        if (found) totalAmount += Number(found.price || 0);
     });
 
     const newId = String(Date.now());
-    db.collection('consolidatedInvoices').doc(newId).set({
+    const newInv = {
         id: newId, invoiceNumber: newId, companyId: currentCompanyId,
         client: clientName, notes, shipmentIds: selectedShipmentIds,
         total: totalAmount, date: new Date().toLocaleDateString('ar-EG')
-    }).then(() => {
+    };
+    db.collection('consolidatedInvoices').doc(newId).set(newInv).then(() => {
+        appData.consolidatedInvoices = [newInv, ...(appData.consolidatedInvoices || [])];
         document.getElementById('consolidated-invoice-form').reset();
+        renderConsolidatedInvoicesTable();
         alert('تم إصدار الفاتورة المجمعة بنجاح! 📑🚀');
     });
 }
@@ -1768,7 +2535,7 @@ function saveConsolidatedInvoice() {
 function renderConsolidatedInvoicesTable() {
     if (currentUserRole !== 'admin') return;
     const tbody = document.getElementById('consolidated-invoices-list');
-    if(!tbody) return;
+    if (!tbody) return;
     tbody.innerHTML = '';
     (appData.consolidatedInvoices || []).forEach(inv => {
         let shortDisplay = String(inv.invoiceNumber || inv.id).slice(-6);
@@ -1799,7 +2566,10 @@ async function printConsolidatedInvoice(id) {
 
 function deleteConsolidatedInvoice(id) {
     if (currentUserRole === 'admin' && confirm('حذف الفاتورة المجمعة؟')) {
-        db.collection('consolidatedInvoices').doc(String(id)).delete();
+        db.collection('consolidatedInvoices').doc(String(id)).delete().then(() => {
+            appData.consolidatedInvoices = (appData.consolidatedInvoices || []).filter(i => String(i.id) !== String(id));
+            renderConsolidatedInvoicesTable();
+        });
     }
 }
 
@@ -1822,7 +2592,7 @@ function renderMyAccount() {
     document.getElementById('gplus-name-display').innerText = drv.name || 'بدون اسم';
     document.getElementById('gplus-badge-display').innerText = drv.title || 'سائق';
     document.getElementById('gplus-tagline-display').innerText = `الشركة: ${drv.companyName || 'الرئيسية'} | الهاتف: ${drv.phone || 'غير محدد'} | الرتبة: ${drv.role || 'سائق'}`;
-    
+
     const profileShipmentsContainer = document.getElementById('profile-user-shipments-container');
     if (profileShipmentsContainer) {
         profileShipmentsContainer.innerHTML = '';
@@ -1834,7 +2604,7 @@ function renderMyAccount() {
         document.getElementById('gplus-stat-shipments').innerText = userShipments.length;
         userShipments.forEach(s => {
             let div = document.createElement('div');
-            div.style.cssText = 'background: var(--bg); border: 1px solid var(--border-color); padding: 8px 10px; border-radius: 8px; font-size:10px;';
+            div.style.cssText = 'background: var(--bg); border: 1px solid var(--border-color); padding: 8px 10px; border-radius: 8px; font-size:10px; margin-bottom:6px;';
             div.innerHTML = `<strong>📦 #${escapeHTML(s.id)}</strong> - ${escapeHTML(s.name)} | ${escapeHTML(s.item)} | <span style="color:var(--success);">${escapeHTML(s.price)} ج.م</span>`;
             profileShipmentsContainer.appendChild(div);
         });
@@ -1846,11 +2616,11 @@ function renderMyAccount() {
     const backBtn = document.getElementById('gplus-back-to-myprofile-btn');
     const editSettingsCard = document.getElementById('my-profile-edit-settings-card');
     if (viewingProfileName && viewingProfileName !== loggedInDriverName) {
-        if(backBtn) backBtn.style.display = 'inline-block';
-        if(editSettingsCard) editSettingsCard.style.display = 'none';
+        if (backBtn) backBtn.style.display = 'inline-block';
+        if (editSettingsCard) editSettingsCard.style.display = 'none';
     } else {
-        if(backBtn) backBtn.style.display = 'none';
-        if(editSettingsCard) editSettingsCard.style.display = 'block';
+        if (backBtn) backBtn.style.display = 'none';
+        if (editSettingsCard) editSettingsCard.style.display = 'block';
         document.getElementById('my-edit-name').value = drv.name || '';
         document.getElementById('my-edit-phone').value = drv.phone || '';
         const titleSelect = document.getElementById('my-edit-title');
@@ -1923,7 +2693,7 @@ function previewProfileWallFiles(input) {
 
 function publishProfileWallPost() {
     const text = document.getElementById('profile-wall-text').value.trim();
-    if(!text && profileWallFilesArr.length === 0) return;
+    if (!text && profileWallFilesArr.length === 0) return;
     let activeTargetName = viewingProfileName || loggedInDriverName;
     db.collection('profileWalls').add({
         id: String(Date.now()), companyId: currentCompanyId, profileName: activeTargetName,
@@ -1938,12 +2708,12 @@ function publishProfileWallPost() {
 
 function loadAndRenderProfileWall(profileName) {
     const container = document.getElementById('profile-wall-posts-container');
-    if(!container) return;
+    if (!container) return;
     db.collection('profileWalls').where('profileName', '==', profileName).where('companyId', '==', currentCompanyId).limit(30).get().then(snap => {
         container.innerHTML = '';
         snap.forEach(doc => {
             let p = doc.data();
-            let mediaHtml = (p.files || []).map(f => f.type === 'video' ? `<video src="${escapeHTML(f.src)}"></video>` : `<img src="${escapeHTML(f.src)}">`).join('');
+            let mediaHtml = (p.files || []).map(f => f.type === 'video' ? `<video src="${escapeHTML(f.src)}" controls></video>` : `<img src="${escapeHTML(f.src)}" onclick="viewMedia('${escapeHTML(f.src)}', 'image')">`).join('');
             let div = document.createElement('div');
             div.className = 'card';
             div.innerHTML = `<strong>✍️ ${escapeHTML(p.author)}</strong> <small>${escapeHTML(p.date)}</small><p style="margin:6px 0;">${escapeHTML(p.text)}</p><div class="load-post-media">${mediaHtml}</div>`;
@@ -1955,7 +2725,7 @@ function loadAndRenderProfileWall(profileName) {
 function renderProfileDriverSearch() {
     const query = (document.getElementById('profile-driver-search-input')?.value || '').toLowerCase();
     const container = document.getElementById('profile-driver-search-results');
-    if(!container) return;
+    if (!container) return;
     container.innerHTML = '';
     (appData.drivers || []).filter(d => (d.name || '').toLowerCase().includes(query) || (d.phone || '').includes(query)).forEach(d => {
         let item = document.createElement('div');
@@ -1978,7 +2748,7 @@ function saveVisitorShipment() {
         status: 'في الانتظار', gps: visitorGPS, img: visitorImgBase64, date: new Date().toLocaleDateString('ar-EG')
     }).then(() => {
         closeVisitorBooking();
-        alert('تم تقديم طلبك بنجاح! 🚀');
+        alert(`تم تقديم طلبك بنجاح! 🚀\nرقم التتبع الخاص بك: #${newId}`);
         document.getElementById('visitor-shipment-form').reset();
     });
 }
@@ -1998,11 +2768,13 @@ async function registerNewDriverPublic() {
         let userCred = await auth.createUserWithEmailAndPassword(authEmail, authPass).catch(() => auth.signInWithEmailAndPassword(authEmail, authPass));
         let authUid = userCred.user ? userCred.user.uid : String(Date.now());
 
-        await db.collection('drivers').doc(authUid).set({
+        const newDrv = {
             id: authUid, companyId: currentCompanyId, companyName: 'أسطورة الطريق الرئيسية',
             name, phone, pin, role: 'سائق', title: 'سائق مستجد', status: 'متاح 🟢',
             subPlan: 'monthly', subStatus: 'active', subExpiry: new Date(Date.now() + 30*24*60*60*1000).toISOString().split('T')[0]
-        });
+        };
+        await db.collection('drivers').doc(authUid).set(newDrv);
+        appData.drivers = [newDrv, ...(appData.drivers || [])];
 
         closeDriverRegister();
         alert('تم تسجيل حساب السائق بنجاح! 🚀');
@@ -2041,14 +2813,17 @@ async function saveShipmentHandler(e) {
     if (!editId && paymentStatus === 'deferred') {
         let defId = String(Date.now() + 1);
         let due = new Date(); due.setDate(due.getDate() + 7);
-        await db.collection('deferredInvoices').doc(defId).set({
+        const newDef = {
             id: defId, companyId: currentCompanyId, invoiceId: `INV-${targetId}`, clientName: name, clientPhone: phone,
             totalAmount: price, paidAmount: 0, remainingAmount: price, dueDate: due.toISOString().split('T')[0], status: 'pending'
-        });
+        };
+        await db.collection('deferredInvoices').doc(defId).set(newDef);
+        appData.deferredInvoices = [newDef, ...(appData.deferredInvoices || [])];
     }
 
     document.getElementById('edit-shipment-id').value = '';
     document.getElementById('shipment-form').reset();
+    uploadedImgBase64 = '';
     clearSignature();
     alert('تم حفظ الرحلة بنجاح 💾');
 }
@@ -2069,7 +2844,12 @@ function editShipment(id) {
 }
 
 function updateShipmentStatus(id, newStatus) {
-    db.collection('shipments').doc(String(id)).set({ status: newStatus }, { merge: true });
+    db.collection('shipments').doc(String(id)).set({ status: newStatus }, { merge: true }).then(() => {
+        if (newStatus === 'في الطريق' || newStatus === 'مكتملة') {
+            const ship = (appData.shipments || []).find(s => String(s.id) === String(id));
+            if (ship) triggerSmartBackhaulCheck(ship);
+        }
+    });
 }
 
 function deleteShipment(id) {
@@ -2081,12 +2861,14 @@ function deleteShipment(id) {
 function renderDriverDropdownOptions() {
     const select = document.getElementById('ship-assigned-driver');
     if (!select) return;
+    const prevVal = select.value;
     select.innerHTML = '<option value="">-- بدون تعيين (عام) --</option>' + (appData.drivers || []).map(d => `<option value="${escapeHTML(d.name)}">${escapeHTML(d.name)} (${escapeHTML(d.title || d.role)})</option>`).join('');
+    if (prevVal) select.value = prevVal;
 }
 
 function renderDriversMonitor() {
     const tbody = document.getElementById('drivers-monitor-list');
-    if(!tbody) return;
+    if (!tbody) return;
     tbody.innerHTML = '';
     (appData.drivers || []).forEach(d => {
         let optionsTitle = driverTitlesList.map(t => `<option value="${t}" ${d.title === t ? 'selected' : ''}>${t}</option>`).join('');
@@ -2095,8 +2877,8 @@ function renderDriversMonitor() {
             <td><strong>${escapeHTML(d.name)}</strong></td>
             <td>${escapeHTML(d.phone || '-')}</td>
             <td>${escapeHTML(d.role || 'سائق')}</td>
-            <td><select onchange="updateDriverTitle('${d.id}', this.value)">${optionsTitle}</select></td>
-            <td><select onchange="updateDriverStatus('${d.id}', this.value)">
+            <td><select onchange="updateDriverTitle('${escapeHTML(d.id)}', this.value)">${optionsTitle}</select></td>
+            <td><select onchange="updateDriverStatus('${escapeHTML(d.id)}', this.value)">
                 <option value="متاح 🟢" ${d.status === 'متاح 🟢' ? 'selected' : ''}>متاح 🟢</option>
                 <option value="في رحلة 🚛" ${d.status === 'في رحلة 🚛' ? 'selected' : ''}>في رحلة 🚛</option>
                 <option value="مشغول 🔴" ${d.status === 'مشغول 🔴' ? 'selected' : ''}>مشغول 🔴</option>
@@ -2112,32 +2894,37 @@ function updateDriverStatus(id, status) { db.collection('drivers').doc(String(id
 
 function renderDriversListTable() {
     const tbody = document.getElementById('drivers-list-table');
-    if(!tbody) return;
+    if (!tbody) return;
     tbody.innerHTML = '';
     (appData.drivers || []).forEach(d => {
         let tr = document.createElement('tr');
         tr.innerHTML = `
             <td><strong>${escapeHTML(d.name)}</strong></td>
             <td>${escapeHTML(d.phone || '-')}</td>
-            <td><select onchange="updateDriverRoleByAdmin('${d.id}', this.value)">
+            <td><select onchange="updateDriverRoleByAdmin('${escapeHTML(d.id)}', this.value)">
                 <option value="سائق" ${d.role === 'سائق' ? 'selected' : ''}>سائق</option>
                 <option value="مشرف" ${d.role === 'مشرف' ? 'selected' : ''}>مشرف</option>
                 <option value="مدير مساعد" ${d.role === 'مدير مساعد' ? 'selected' : ''}>مدير مساعد</option>
                 <option value="admin" ${d.role === 'admin' ? 'selected' : ''}>مدير (admin)</option>
             </select></td>
             <td>${escapeHTML(d.title || 'سائق')}</td>
-            <td><code>${escapeHTML(d.pin || '****')}</code></td>
-            <td><button type="button" class="btn-warning btn-sm" onclick="changeUserPinByAdmin('${d.id}')">🔑</button> <button type="button" class="btn-danger btn-sm" onclick="deleteDriverAccount('${d.id}')">🗑️</button></td>
+            <td><code>${escapeHTML(d.pin ? '••••••' : '****')}</code></td>
+            <td><button type="button" class="btn-warning btn-sm" onclick="changeUserPinByAdmin('${escapeHTML(d.id)}')">🔑</button> <button type="button" class="btn-danger btn-sm" onclick="deleteDriverAccount('${escapeHTML(d.id)}')">🗑️</button></td>
         `;
         tbody.appendChild(tr);
     });
 }
 
 function updateDriverRoleByAdmin(id, role) {
-    if(currentUserRole === 'admin') db.collection('drivers').doc(String(id)).set({ role }, { merge: true });
+    if (currentUserRole === 'admin') db.collection('drivers').doc(String(id)).set({ role }, { merge: true });
 }
 function deleteDriverAccount(id) {
-    if(currentUserRole === 'admin' && confirm('حذف الحساب نهائياً؟')) db.collection('drivers').doc(String(id)).delete();
+    if (currentUserRole === 'admin' && confirm('حذف الحساب نهائياً؟')) {
+        db.collection('drivers').doc(String(id)).delete().then(() => {
+            appData.drivers = (appData.drivers || []).filter(d => String(d.id) !== String(id));
+            renderDriversListTable();
+        });
+    }
 }
 
 async function saveNewDriverHandler(e) {
@@ -2152,11 +2939,14 @@ async function saveNewDriverHandler(e) {
     let userCred = await auth.createUserWithEmailAndPassword(authEmail, authPass).catch(() => auth.signInWithEmailAndPassword(authEmail, authPass));
     let authUid = userCred.user ? userCred.user.uid : String(Date.now());
 
-    await db.collection('drivers').doc(authUid).set({
+    const newDrv = {
         id: authUid, companyId: currentCompanyId, name, phone, pin, role,
         title: role === 'admin' ? 'مدير عام' : 'سائق معتمد', status: 'متاح 🟢'
-    });
+    };
+    await db.collection('drivers').doc(authUid).set(newDrv);
+    appData.drivers = [newDrv, ...(appData.drivers || [])];
     document.getElementById('driver-profile-form').reset();
+    renderDriversListTable();
     alert('تم إضافة الحساب بنجاح! 🚀');
 }
 
@@ -2179,10 +2969,13 @@ function savePublicPostHandler(e) {
     const title = document.getElementById('post-title').value.trim();
     const desc = document.getElementById('post-desc').value.trim();
     let newId = String(Date.now());
-    db.collection('posts').doc(newId).set({
+    const newPost = {
         id: newId, companyId: currentCompanyId, title, desc, media: [], author: loggedInDriverName, date: new Date().toLocaleString('ar-EG')
-    }).then(() => {
+    };
+    db.collection('posts').doc(newId).set(newPost).then(() => {
+        appData.posts = [newPost, ...(appData.posts || [])];
         document.getElementById('public-post-form').reset();
+        renderPublicPosts();
         alert('تم النشر بنجاح! 🚀');
     });
 }
@@ -2200,12 +2993,17 @@ function renderPublicPosts() {
 }
 
 function deletePublicPost(id) {
-    if (confirm('حذف المنشور؟')) db.collection('posts').doc(String(id)).delete();
+    if (confirm('حذف المنشور؟')) {
+        db.collection('posts').doc(String(id)).delete().then(() => {
+            appData.posts = (appData.posts || []).filter(p => String(p.id) !== String(id));
+            renderPublicPosts();
+        });
+    }
 }
 
 function renderChatAccountsList() {
     const container = document.getElementById('chat-accounts-list-container');
-    if(!container) return;
+    if (!container) return;
     const query = (document.getElementById('chat-search-input')?.value || '').toLowerCase();
     container.innerHTML = '';
     (appData.drivers || []).filter(d => d.name !== loggedInDriverName && (d.name || '').toLowerCase().includes(query)).forEach(acc => {
@@ -2227,19 +3025,19 @@ function selectChatRoom(targetName) {
 function sendChatMessage(e) {
     e.preventDefault();
     const input = document.getElementById('chat-input-text');
-    if(!input.value.trim()) return;
+    if (!input.value.trim()) return;
     let newId = String(Date.now());
     db.collection('chat').doc(newId).set({
         id: newId, companyId: currentCompanyId, sender: loggedInDriverName,
         target: currentChatTarget, text: input.value.trim(),
-        time: new Date().toLocaleTimeString('ar-EG', {hour: '2-digit', minute:'2-digit'})
+        time: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })
     });
     input.value = '';
 }
 
 function renderChatMessages() {
     const box = document.getElementById('chat-messages-list');
-    if(!box) return;
+    if (!box) return;
     box.innerHTML = '';
     (appData.chat || []).filter(m => currentChatTarget === 'general' ? (!m.target || m.target === 'general') : ((m.sender === loggedInDriverName && m.target === currentChatTarget) || (m.sender === currentChatTarget && m.target === loggedInDriverName))).forEach(m => {
         let div = document.createElement('div');
@@ -2252,11 +3050,11 @@ function renderChatMessages() {
 
 function renderChatNotificationsInbox() {
     const container = document.getElementById('chat-notifications-inbox');
-    if(!container) return;
+    if (!container) return;
     container.innerHTML = '';
     (appData.chat || []).filter(m => m.sender !== loggedInDriverName).slice(-6).reverse().forEach(m => {
         let div = document.createElement('div');
-        div.style.cssText = 'background:var(--bg); border:1px solid var(--border-color); padding:8px; border-radius:8px; font-size:10px;';
+        div.style.cssText = 'background:var(--bg); border:1px solid var(--border-color); padding:8px; border-radius:8px; font-size:10px; margin-bottom:6px;';
         div.innerHTML = `<strong>من: ${escapeHTML(m.sender)}</strong><p>${escapeHTML(m.text)}</p>`;
         container.appendChild(div);
     });
@@ -2264,32 +3062,37 @@ function renderChatNotificationsInbox() {
 
 function sendQuickChatMessageFromModal() {
     const input = document.getElementById('quick-notif-reply-text');
-    if(!input.value.trim()) return;
+    if (!input.value.trim()) return;
     let newId = String(Date.now());
     db.collection('chat').doc(newId).set({
         id: newId, companyId: currentCompanyId, sender: loggedInDriverName, target: 'general',
-        text: input.value.trim(), time: new Date().toLocaleTimeString('ar-EG', {hour: '2-digit', minute:'2-digit'})
+        text: input.value.trim(), time: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })
     }).then(() => { input.value = ''; closeModal('chatNotificationsModal'); });
 }
 
 function previewCommunityFiles(input) {
     communityFilesArr = [];
     const info = document.getElementById('community-files-preview-info');
-    if(input.files && input.files.length > 0) info.innerText = `تم تحديد ${input.files.length} ملفات ✅`;
+    if (input.files && input.files.length > 0 && info) info.innerText = `تم تحديد ${input.files.length} ملفات ✅`;
 }
 
 function publishCommunityPost() {
     const text = document.getElementById('community-post-text').value.trim();
     if (!text) return;
     let newId = String(Date.now());
-    db.collection('communityPosts').doc(newId).set({
+    const post = {
         id: newId, companyId: currentCompanyId, author: loggedInDriverName, text, likes: 0, date: new Date().toLocaleString('ar-EG')
-    }).then(() => { document.getElementById('community-post-text').value = ''; renderCommunityPosts(); });
+    };
+    db.collection('communityPosts').doc(newId).set(post).then(() => {
+        appData.communityPosts = [post, ...(appData.communityPosts || [])];
+        document.getElementById('community-post-text').value = '';
+        renderCommunityPosts();
+    });
 }
 
 function renderCommunityPosts() {
     const container = document.getElementById('community-posts-container');
-    if(!container) return;
+    if (!container) return;
     container.innerHTML = '';
     (appData.communityPosts || []).forEach(p => {
         let card = document.createElement('div');
@@ -2303,25 +3106,38 @@ function showCommunityNotifications() { alert('لا توجد تنبيهات جد
 
 function saveCashHandler() {
     let newId = String(Date.now());
-    db.collection('treasury').doc(newId).set({
+    const entry = {
         id: newId, companyId: currentCompanyId, driverName: loggedInDriverName,
         type: document.getElementById('cash-type').value,
         amount: Number(document.getElementById('cash-amount').value),
         desc: document.getElementById('cash-desc').value.trim(),
         date: new Date().toLocaleString('ar-EG')
-    }).then(() => { document.getElementById('cash-form').reset(); alert('تم تسجيل الحركة بالخزينة 💵'); });
+    };
+    db.collection('treasury').doc(newId).set(entry).then(() => {
+        appData.treasury = [entry, ...(appData.treasury || [])];
+        document.getElementById('cash-form').reset();
+        renderTreasuryList();
+        render();
+        alert('تم تسجيل الحركة بالخزينة 💵');
+    });
 }
 
 function saveTruckHandler() {
     let newId = String(Date.now());
-    db.collection('trucks').doc(newId).set({
+    const truck = {
         id: newId, companyId: currentCompanyId,
         num: document.getElementById('truck-num').value.trim(),
         driver: document.getElementById('driver-name').value.trim(),
         km: Number(document.getElementById('truck-km').value),
         nextOil: Number(document.getElementById('truck-next-oil').value),
         expiry: document.getElementById('truck-expiry').value
-    }).then(() => { document.getElementById('truck-form').reset(); alert('تم حفظ المركبة 🚚'); });
+    };
+    db.collection('trucks').doc(newId).set(truck).then(() => {
+        appData.trucks = [truck, ...(appData.trucks || [])];
+        document.getElementById('truck-form').reset();
+        renderTrucksList();
+        alert('تم حفظ المركبة 🚚');
+    });
 }
 
 function saveDocHandler() {
@@ -2329,51 +3145,70 @@ function saveDocHandler() {
     const src = document.getElementById('doc-file').dataset.compressedSrc;
     if (!src) return;
     let newId = String(Date.now());
-    db.collection('docs').doc(newId).set({ id: newId, companyId: currentCompanyId, title, src }).then(() => document.getElementById('doc-form').reset());
+    const docObj = { id: newId, companyId: currentCompanyId, title, src };
+    db.collection('docs').doc(newId).set(docObj).then(() => {
+        appData.docs = [docObj, ...(appData.docs || [])];
+        document.getElementById('doc-form').reset();
+        renderDocsList();
+    });
 }
 
 function renderDocsList() {
     const container = document.getElementById('docs-list');
-    if(!container) return;
+    if (!container) return;
     container.innerHTML = '';
     (appData.docs || []).forEach(d => {
         let div = document.createElement('div');
-        div.style.cssText = 'display:flex; justify-content:space-between; align-items:center; background:var(--bg); padding:6px; border-radius:6px; font-size:10px;';
-        div.innerHTML = `<span>📄 ${escapeHTML(d.title)}</span><div><button type="button" class="btn-main btn-sm" onclick="viewMedia('${escapeHTML(d.src)}', 'image')">معاينة</button> <button type="button" class="btn-danger btn-sm" onclick="deleteDoc('${d.id}')">حذف</button></div>`;
+        div.style.cssText = 'display:flex; justify-content:space-between; align-items:center; background:var(--bg); padding:6px; border-radius:6px; font-size:10px; margin-bottom:4px;';
+        div.innerHTML = `<span>📄 ${escapeHTML(d.title)}</span><div><button type="button" class="btn-main btn-sm" onclick="viewMedia('${escapeHTML(d.src)}', 'image')">معاينة</button> <button type="button" class="btn-danger btn-sm" onclick="deleteDoc('${escapeHTML(d.id)}')">حذف</button></div>`;
         container.appendChild(div);
     });
 }
-function deleteDoc(id) { if(confirm('حذف المستند؟')) db.collection('docs').doc(String(id)).delete(); }
+function deleteDoc(id) {
+    if (confirm('حذف المستند؟')) {
+        db.collection('docs').doc(String(id)).delete().then(() => {
+            appData.docs = (appData.docs || []).filter(d => String(d.id) !== String(id));
+            renderDocsList();
+        });
+    }
+}
 
 function saveExpenseHandler() {
     let newId = String(Date.now());
-    db.collection('expenses').doc(newId).set({
+    const exp = {
         id: newId, companyId: currentCompanyId, driverName: loggedInDriverName,
         title: document.getElementById('exp-title').value.trim(),
         amount: Number(document.getElementById('exp-amount').value),
         date: new Date().toLocaleDateString('ar-EG')
-    }).then(() => { document.getElementById('expense-form').reset(); alert('تم تسجيل المصروف ⛽'); });
+    };
+    db.collection('expenses').doc(newId).set(exp).then(() => {
+        appData.expenses = [exp, ...(appData.expenses || [])];
+        document.getElementById('expense-form').reset();
+        renderExpensesList();
+        render();
+        alert('تم تسجيل المصروف ⛽');
+    });
 }
 
 function renderCRUDTable(forceSection) {
     const section = forceSection || document.getElementById('crud-section-select').value;
     const headersRow = document.getElementById('crud-table-headers');
     const tbody = document.getElementById('crud-table-body');
-    if(!headersRow || !tbody) return;
+    if (!headersRow || !tbody) return;
     headersRow.innerHTML = ''; tbody.innerHTML = '';
 
     if (section === 'shipments') {
         headersRow.innerHTML = `<th>#</th><th>العميل</th><th>الحمولة</th><th>الأجرة</th><th>السائق</th><th>الحالة</th><th>إجراءات</th>`;
         (appData.shipments || []).forEach((s, idx) => {
             let tr = document.createElement('tr');
-            tr.innerHTML = `<td>${idx+1}</td><td>${escapeHTML(s.name)}</td><td>${escapeHTML(s.item)}</td><td>${s.price} ج.م</td><td>${escapeHTML(s.assignedDriver || 'عام')}</td><td>${escapeHTML(s.status)}</td><td><button type="button" class="btn-warning btn-sm" onclick="editShipment('${s.id}'); switchTab('shipments-tab');">تعديل</button> <button type="button" class="btn-danger btn-sm" onclick="deleteShipment('${s.id}')">حذف</button></td>`;
+            tr.innerHTML = `<td>${idx+1}</td><td>${escapeHTML(s.name)}</td><td>${escapeHTML(s.item)}</td><td>${s.price} ج.م</td><td>${escapeHTML(s.assignedDriver || 'عام')}</td><td>${escapeHTML(s.status)}</td><td><button type="button" class="btn-warning btn-sm" onclick="editShipment('${escapeHTML(s.id)}'); switchTab('shipments-tab');">تعديل</button> <button type="button" class="btn-danger btn-sm" onclick="deleteShipment('${escapeHTML(s.id)}')">حذف</button></td>`;
             tbody.appendChild(tr);
         });
     } else if (section === 'drivers') {
         headersRow.innerHTML = `<th>#</th><th>الاسم</th><th>الهاتف</th><th>الرتبة</th><th>إجراءات</th>`;
         (appData.drivers || []).forEach((d, idx) => {
             let tr = document.createElement('tr');
-            tr.innerHTML = `<td>${idx+1}</td><td>${escapeHTML(d.name)}</td><td>${escapeHTML(d.phone)}</td><td>${escapeHTML(d.role)}</td><td><button type="button" class="btn-danger btn-sm" onclick="deleteDriverAccount('${d.id}')">حذف</button></td>`;
+            tr.innerHTML = `<td>${idx+1}</td><td>${escapeHTML(d.name)}</td><td>${escapeHTML(d.phone)}</td><td>${escapeHTML(d.role)}</td><td><button type="button" class="btn-danger btn-sm" onclick="deleteDriverAccount('${escapeHTML(d.id)}')">حذف</button></td>`;
             tbody.appendChild(tr);
         });
     }
@@ -2383,8 +3218,9 @@ function render() {
     try {
         renderDriverDropdownOptions();
         renderRSSTicker();
-        
-        const isMaster = (loggedInDriverName === 'كرم عجاج');
+        checkFleetMaintenanceAlerts();
+
+        const isMaster = isVerifiedMasterAdmin();
         if (document.getElementById('add-company-btn-main')) document.getElementById('add-company-btn-main').style.display = isMaster ? 'block' : 'none';
         if (document.getElementById('header-companies-btn')) document.getElementById('header-companies-btn').style.display = isMaster ? 'inline-block' : 'none';
         if (document.getElementById('master-cash-requests-card')) document.getElementById('master-cash-requests-card').style.display = isMaster ? 'block' : 'none';
@@ -2396,50 +3232,53 @@ function render() {
         let totalCash = (appData.treasury || []).reduce((sum, t) => sum + (t.type === 'in' ? Number(t.amount) : -Number(t.amount)), 0);
         let totalDebts = (appData.deferredInvoices || []).reduce((sum, inv) => inv.status !== 'paid' ? sum + Number(inv.remainingAmount || 0) : sum, 0);
 
-        if(document.getElementById('stat-shipments')) document.getElementById('stat-shipments').innerText = shipments.length;
-        if(document.getElementById('stat-revenue')) document.getElementById('stat-revenue').innerText = `${totalRevenue} ج.م`;
-        if(document.getElementById('stat-net-profit')) document.getElementById('stat-net-profit').innerText = `${totalRevenue - totalExpenses} ج.م`;
-        if(document.getElementById('stat-cash')) document.getElementById('stat-cash').innerText = `${totalCash} ج.م`;
-        if(document.getElementById('stat-debts')) document.getElementById('stat-debts').innerText = `${totalDebts} ج.م`;
+        if (document.getElementById('stat-shipments')) document.getElementById('stat-shipments').innerText = shipments.length;
+        if (document.getElementById('stat-revenue')) document.getElementById('stat-revenue').innerText = `${totalRevenue} ج.م`;
+        if (document.getElementById('stat-net-profit')) document.getElementById('stat-net-profit').innerText = `${totalRevenue - totalExpenses} ج.م`;
+        if (document.getElementById('stat-cash')) document.getElementById('stat-cash').innerText = `${totalCash} ج.م`;
+        if (document.getElementById('stat-debts')) document.getElementById('stat-debts').innerText = `${totalDebts} ج.م`;
 
         const list = document.getElementById('shipments-list');
         if (list) {
             list.innerHTML = '';
             const query = (document.getElementById('global-search')?.value || '').toLowerCase();
             shipments.filter(s => {
-                const match = (s.name || '').toLowerCase().includes(query) || (s.item || '').toLowerCase().includes(query);
+                const match = (s.name || '').toLowerCase().includes(query) || (s.item || '').toLowerCase().includes(query) || (s.address || '').toLowerCase().includes(query);
                 return currentUserRole === 'driver' ? (match && s.assignedDriver === loggedInDriverName) : match;
             }).forEach(s => {
                 let net = Number(s.price || 0) - Number(s.fuelCost || 0) - Number(s.extraCost || 0);
                 let tr = document.createElement('tr');
                 tr.innerHTML = `
-                    <td><strong>${escapeHTML(s.name)}</strong></td>
+                    <td><strong>${escapeHTML(s.name)}</strong><br><small style="opacity:0.7;">${escapeHTML(s.address || '')}</small></td>
                     <td>${escapeHTML(s.item)}</td>
                     <td>${escapeHTML(s.assignedDriver || 'غير محدد')}</td>
                     <td>${s.price} ج.م</td>
                     <td style="color:var(--success);">${net} ج.م</td>
-                    <td><select onchange="updateShipmentStatus('${s.id}', this.value)">
+                    <td><select onchange="updateShipmentStatus('${escapeHTML(s.id)}', this.value)">
                         <option value="في الانتظار" ${s.status === 'في الانتظار' ? 'selected' : ''}>في الانتظار</option>
                         <option value="في الطريق" ${s.status === 'في الطريق' ? 'selected' : ''}>في الطريق</option>
                         <option value="مكتملة" ${s.status === 'مكتملة' ? 'selected' : ''}>مكتملة</option>
                     </select></td>
                     <td>
-                        <button type="button" class="btn-main btn-sm" onclick="showQR('${s.id}')">📱 QR</button>
-                        <button type="button" class="btn-warning btn-sm" onclick="editShipment('${s.id}')">✏️</button>
-                        ${currentUserRole === 'admin' ? `<button type="button" class="btn-danger btn-sm" onclick="deleteShipment('${s.id}')">🗑️</button>` : ''}
+                        <button type="button" class="btn-main btn-sm" onclick="showQR('${escapeHTML(s.id)}')" title="رمز QR للتتبع">📱 QR</button>
+                        <button type="button" class="btn-success btn-sm" onclick="shareTrackingLinkWhatsApp('${escapeHTML(s.id)}')" title="إرسال رابط التتبع للعميل">📍 تتبع</button>
+                        <button type="button" class="btn-purple btn-sm" onclick="exportThermalReceipt88mm('${escapeHTML(s.id)}')" title="إيصال حراري 88mm">🧾 88mm</button>
+                        <button type="button" class="btn-warning btn-sm" onclick="editShipment('${escapeHTML(s.id)}')">✏️</button>
+                        ${currentUserRole === 'admin' ? `<button type="button" class="btn-danger btn-sm" onclick="deleteShipment('${escapeHTML(s.id)}')">🗑️</button>` : ''}
                     </td>
                 `;
                 list.appendChild(tr);
             });
         }
         renderDocsList();
+        notifyNa2laBotSync();
     } catch (err) { console.error(err); }
 }
 
 function showQR(id) {
     const qrContainer = document.getElementById('qrcode');
     qrContainer.innerHTML = '';
-    new QRCode(qrContainer, { text: `https://karamegy.github.io/Na2la/?shipmentId=${id}`, width: 160, height: 160 });
+    new QRCode(qrContainer, { text: `https://karamegy.github.io/Na2la/?track=${encodeURIComponent(id)}`, width: 160, height: 160 });
     document.getElementById('qr-modal').style.display = 'flex';
 }
 function closeQRModal() { document.getElementById('qr-modal').style.display = 'none'; }
@@ -2447,10 +3286,11 @@ function closeQRModal() { document.getElementById('qr-modal').style.display = 'n
 function updateInvoiceDropdown() {
     const select = document.getElementById('invoice-select');
     if (!select) return;
-    select.innerHTML = (appData.shipments || []).map(s => `<option value="${s.id}">فاتورة: ${escapeHTML(s.name)} - ${escapeHTML(s.item)} (${s.price} ج.م)</option>`).join('');
+    select.innerHTML = (appData.shipments || []).map(s => `<option value="${escapeHTML(s.id)}">فاتورة: ${escapeHTML(s.name)} - ${escapeHTML(s.item)} (${s.price} ج.م)</option>`).join('');
     renderSelectedInvoice();
 }
 
+// إظهار صورة الشحنة وتوقيع العميل داخل الفاتورة الرسمية
 function renderSelectedInvoice() {
     const id = document.getElementById('invoice-select')?.value;
     const s = (appData.shipments || []).find(item => String(item.id) === String(id));
@@ -2462,6 +3302,15 @@ function renderSelectedInvoice() {
     document.getElementById('inv-item').innerText = s.item || '-';
     document.getElementById('inv-price').innerText = s.price || 0;
     document.getElementById('inv-status').innerText = s.status;
+
+    const imgPreview = document.getElementById('inv-img-preview');
+    if (imgPreview) {
+        imgPreview.innerHTML = s.img ? `<img src="${escapeHTML(s.img)}" style="max-width:100%; max-height:150px; border-radius:8px; margin-top:8px; border:1px solid #cbd5e1;">` : '';
+    }
+    const sigContainer = document.getElementById('inv-sig-container');
+    if (sigContainer) {
+        sigContainer.innerHTML = s.sig ? `<p style="margin-top:8px;"><strong>توقيع المستلم:</strong></p><img src="${escapeHTML(s.sig)}" style="max-height:60px; border:1px solid #cbd5e1; border-radius:6px; background:#fff;">` : '';
+    }
 }
 
 function openInvoiceStandalone() {
@@ -2469,7 +3318,9 @@ function openInvoiceStandalone() {
     const s = (appData.shipments || []).find(item => String(item.id) === String(id));
     if (!s) return;
     const win = window.open('', '_blank');
-    win.document.write(`<html lang="ar" dir="rtl"><body style="font-family:sans-serif; padding:25px;"><h2>🐎 أسطورة الطريق - فاتورة #${s.id}</h2><p>العميل: ${escapeHTML(s.name)}</p><p>الأجرة: ${s.price} ج.م</p></body></html>`);
+    const imgHtml = s.img ? `<p><img src="${escapeHTML(s.img)}" style="max-width:260px; border-radius:8px;"></p>` : '';
+    const sigHtml = s.sig ? `<p><strong>توقيع المستلم:</strong><br><img src="${escapeHTML(s.sig)}" style="max-height:70px; border:1px solid #ccc;"></p>` : '';
+    win.document.write(`<html lang="ar" dir="rtl"><body style="font-family:sans-serif; padding:25px;"><h2>🐎 أسطورة الطريق - فاتورة #${escapeHTML(s.id)}</h2><p>العميل: ${escapeHTML(s.name)}</p><p>الهاتف: ${escapeHTML(s.phone || '-')}</p><p>العنوان: ${escapeHTML(s.address || '-')}</p><p>الحمولة: ${escapeHTML(s.item || '-')}</p><p>الأجرة: ${s.price} ج.م</p>${imgHtml}${sigHtml}</body></html>`);
 }
 
 function exportInvoiceAsImage() {
@@ -2499,7 +3350,8 @@ async function sendInvoiceWhatsApp() {
     const id = document.getElementById('invoice-select').value;
     const s = (appData.shipments || []).find(item => String(item.id) === String(id));
     if (!s) return;
-    const msg = `🧾 *فاتورة شحنة - أسطورة الطريق*\n*العميل:* ${s.name}\n*الحمولة:* ${s.item}\n*الأجرة:* ${s.price} ج.م`;
+    const trackUrl = `https://karamegy.github.io/Na2la/?track=${encodeURIComponent(s.id)}`;
+    const msg = `🧾 *فاتورة شحنة - أسطورة الطريق*\n*العميل:* ${s.name}\n*الحمولة:* ${s.item}\n*الأجرة:* ${s.price} ج.م\n📍 *رابط التتبع المباشر:* ${trackUrl}`;
     if (window.CapacitorNative && await CapacitorNative.shareText('فاتورة شحنة', msg)) return;
     window.open(`https://wa.me/${s.phone || ''}?text=${encodeURIComponent(msg)}`, '_blank');
 }
@@ -2522,6 +3374,7 @@ function exportToExcel() {
 function clearAll() {
     if (currentUserRole === 'admin' && confirm('تنبيه: إعادة تحميل المنصة؟')) location.reload();
 }
+
 // جسر المزامنة الفوري بين app.js و na2la-bot.js
 function notifyNa2laBotSync() {
     window.appData = appData;
@@ -2532,23 +3385,3 @@ function notifyNa2laBotSync() {
         window.syncPlatformUserData();
     }
 }
-
-// ربط تلقائي بدوال الدخول والخروج والتحديث في app.js
-const _origFinishLogin = finishSuccessfulLogin;
-finishSuccessfulLogin = function() {
-    _origFinishLogin.apply(this, arguments);
-    notifyNa2laBotSync();
-};
-
-const _origLockSystem = lockSystem;
-lockSystem = function() {
-    _origLockSystem.apply(this, arguments);
-    notifyNa2laBotSync();
-};
-
-const _origRender = render;
-render = function() {
-    _origRender.apply(this, arguments);
-    notifyNa2laBotSync();
-};
-
