@@ -7,11 +7,14 @@
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#2563eb">
     
-    <!-- مكتبات Firebase الإصدار 10 الحديث متوافقة مع التعديلات الجديدة -->
+    <!-- مكتبات Firebase الإصدار 10 الحديث مع دعم العمل بدون إنترنت (Offline Persistence) -->
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
         import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-        import { getFirestore, collection, getDocs, addDoc, deleteDoc, updateDoc, doc, onSnapshot, query, where, getDoc, setDoc, limit } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+        import { 
+            initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
+            getFirestore, collection, getDocs, addDoc, deleteDoc, updateDoc, doc, onSnapshot, query, where, getDoc, setDoc, limit 
+        } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
         const firebaseConfig = {
             apiKey: "AIzaSyDn-rNJ2ak3I0DdfzTZmXKJePDdgxhfyIY",
@@ -24,7 +27,14 @@
         
         const app = initializeApp(firebaseConfig);
         const auth = getAuth(app);
-        const db = getFirestore(app);
+        let db;
+        try {
+            db = initializeFirestore(app, {
+                localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+            });
+        } catch (e) {
+            db = getFirestore(app);
+        }
 
         window.db = db;
         window.firebaseModules = { collection, getDocs, addDoc, deleteDoc, updateDoc, doc, onSnapshot, query, where, getDoc, setDoc, limit };
@@ -41,50 +51,78 @@
     <style>
         :root {
             --primary: #2563eb; --accent: #2563eb; --bg: #f1f5f9;
-            --card-bg: #ffffff; --text-color: #1e293b; --success: #10b981;
-            --border-color: #cbd5e1;
+            --card-bg: #ffffff; --text-color: #1e293b; --muted-text: #64748b;
+            --success: #10b981; --warning: #f59e0b; --danger: #ef4444;
+            --border-color: #cbd5e1; --input-bg: #ffffff;
         }
-        * { box-sizing: border-box; font-family: 'Segoe UI', sans-serif; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
-        body { background-color: var(--bg); padding: 12px; padding-top: calc(12px + env(safe-area-inset-top, 0px)); padding-bottom: calc(110px + env(safe-area-inset-bottom, 0px)); color: var(--text-color); direction: rtl; }
+        body.dark-mode {
+            --bg: #0f172a; --card-bg: #1e293b; --text-color: #f8fafc;
+            --muted-text: #94a3b8; --border-color: #334155; --input-bg: #0f172a;
+        }
+        * { box-sizing: border-box; font-family: 'Segoe UI', Tahoma, sans-serif; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+        body { background-color: var(--bg); padding: 12px; padding-top: calc(12px + env(safe-area-inset-top, 0px)); padding-bottom: calc(110px + env(safe-area-inset-bottom, 0px)); color: var(--text-color); direction: rtl; transition: background 0.2s, color 0.2s; }
         
         header { 
-            background: var(--card-bg); padding: 14px; border-radius: 16px; margin-bottom: 15px;
+            background: var(--card-bg); padding: 14px; border-radius: 16px; margin-bottom: 12px;
             display: flex; justify-content: space-between; align-items: center; box-shadow: 0 4px 15px rgba(0,0,0,0.05);
             border: 1px solid var(--border-color); flex-wrap: wrap; gap: 10px;
         }
 
         .search-bar {
-            width: 100%; padding: 14px; border-radius: 12px; border: 2px solid var(--border-color);
-            margin-bottom: 15px; font-size: 13px; background: white; outline: none; color: var(--text-color);
+            width: 100%; padding: 13px 14px; border-radius: 12px; border: 2px solid var(--border-color);
+            margin-bottom: 10px; font-size: 13px; background: var(--input-bg); outline: none; color: var(--text-color);
         }
         .search-bar:focus { border-color: var(--primary); }
+
+        .filter-pills {
+            display: flex; gap: 6px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 10px;
+        }
+        .filter-pill {
+            background: var(--card-bg); color: var(--text-color); border: 1px solid var(--border-color);
+            padding: 6px 12px; border-radius: 20px; font-size: 11px; font-weight: bold; cursor: pointer; white-space: nowrap;
+        }
+        .filter-pill.active {
+            background: var(--primary); color: #ffffff; border-color: var(--primary);
+        }
 
         .cargo-item {
             background: var(--card-bg); border-radius: 16px; padding: 16px;
             margin-bottom: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.05);
-            border-right: 5px solid var(--accent); border: 1px solid var(--border-color);
+            border: 1px solid var(--border-color); border-right: 5px solid var(--accent);
         }
-        .cargo-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-        .cargo-route { font-weight: 800; color: #334155; font-size: 13px; }
-        .price-tag { background: #dbeafe; color: var(--primary); padding: 4px 10px; border-radius: 8px; font-weight: bold; font-size: 12px; }
+        .cargo-item.claimed {
+            border-right-color: var(--success); opacity: 0.92;
+        }
+        .cargo-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; }
+        .cargo-route { font-weight: 800; color: var(--text-color); font-size: 13px; }
+        .price-tag { background: #dbeafe; color: #1d4ed8; padding: 4px 10px; border-radius: 8px; font-weight: bold; font-size: 12px; white-space: nowrap; }
         
         .cargo-actions-row {
-            display: flex; gap: 8px; margin-top: 10px;
+            display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap;
+        }
+        .claim-btn {
+            flex: 2; min-width: 120px; padding: 10px; background: linear-gradient(135deg, #10b981, #059669); color: white; border: none; cursor: pointer;
+            text-align: center; border-radius: 10px; font-weight: bold; font-size: 12px;
+            display: flex; align-items: center; justify-content: center; gap: 6px;
         }
         .whatsapp-btn {
-            flex: 2; padding: 11px; background: #25D366; color: white; border: none; cursor: pointer;
+            flex: 1.5; padding: 10px; background: #25D366; color: white; border: none; cursor: pointer;
             text-align: center; border-radius: 10px; text-decoration: none; font-weight: bold; font-size: 12px;
-            display: flex; align-items: center; justify-content: center; gap: 6px;
+            display: flex; align-items: center; justify-content: center; gap: 5px;
         }
         .call-btn {
-            flex: 1; padding: 11px; background: #2563eb; color: white; border: none; cursor: pointer;
+            flex: 1; padding: 10px; background: #2563eb; color: white; border: none; cursor: pointer;
             text-align: center; border-radius: 10px; text-decoration: none; font-weight: bold; font-size: 12px;
-            display: flex; align-items: center; justify-content: center; gap: 6px;
+            display: flex; align-items: center; justify-content: center; gap: 5px;
         }
         .share-btn {
-            padding: 11px 14px; background: #475569; color: white; border: none; cursor: pointer;
+            padding: 10px 13px; background: #475569; color: white; border: none; cursor: pointer;
             text-align: center; border-radius: 10px; font-weight: bold; font-size: 12px;
             display: flex; align-items: center; justify-content: center;
+        }
+        .del-btn {
+            padding: 10px 12px; background: var(--danger); color: white; border: none; cursor: pointer;
+            text-align: center; border-radius: 10px; font-weight: bold; font-size: 12px;
         }
 
         .bottom-nav {
@@ -98,7 +136,21 @@
         .bottom-nav-item span.icon { font-size: 1.2rem; }
         .bottom-nav-item.active, .bottom-nav-item:hover { color: var(--primary); }
 
-        .btn-nav { background: #475569; color: #fff; text-decoration: none; padding: 6px 14px; border-radius: 6px; font-size: 0.85rem; display: inline-block; font-weight: bold; cursor: pointer; border: none; }
+        .btn-nav { background: #475569; color: #fff; text-decoration: none; padding: 6px 12px; border-radius: 8px; font-size: 0.8rem; display: inline-block; font-weight: bold; cursor: pointer; border: none; }
+
+        /* نافذة نشر حمولة جديدة */
+        .modal-backdrop {
+            position: fixed; inset: 0; background: rgba(15, 23, 42, 0.75); z-index: 2000;
+            display: none; align-items: center; justify-content: center; padding: 16px;
+        }
+        .modal-card {
+            background: var(--card-bg); color: var(--text-color); width: 100%; max-width: 440px;
+            border-radius: 18px; padding: 18px; border: 1px solid var(--border-color); box-shadow: 0 20px 40px rgba(0,0,0,0.4);
+        }
+        .modal-card input {
+            width: 100%; padding: 11px; margin-bottom: 10px; border-radius: 10px;
+            border: 1px solid var(--border-color); background: var(--input-bg); color: var(--text-color); font-size: 13px;
+        }
     </style>
 </head>
 <body>
@@ -108,6 +160,7 @@
             <h2 style="color: var(--primary); font-size: 15px;">🚚 سوق الحمولات المباشر</h2>
         </div>
         <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <button type="button" onclick="openNewCargoModal()" class="btn-nav" style="background: var(--success);">➕ نشر حمولة</button>
             <button type="button" onclick="navigateToPage('index.html')" class="btn-nav">🏠 الرئيسية</button>
             <button type="button" onclick="navigateToPage('operations-hub.html')" class="btn-nav" style="background: #2563eb;">🚀 العمليات</button>
             <span id="company-badge-display" style="font-size: 11px; background: #e2e8f0; padding: 4px 10px; border-radius: 6px; font-weight: bold; color:#1e293b;">الشركة: جاري التحميل...</span>
@@ -115,12 +168,42 @@
     </header>
 
     <!-- حقل البحث -->
-    <input type="text" id="searchBar" class="search-bar" placeholder="🔍 ابحث هنا (مثال: القاهرة، ملابس، 500)..." oninput="filterCargoList()">
+    <input type="text" id="searchBar" class="search-bar" placeholder="🔍 ابحث هنا (مثال: القاهرة، الجيزة، أعلاف، 500)..." oninput="filterCargoList()">
+
+    <!-- فلاتر سريعة -->
+    <div class="filter-pills">
+        <button type="button" class="filter-pill active" onclick="setQuickFilter('all', this)">📋 الكل (<span id="count-all">0</span>)</button>
+        <button type="button" class="filter-pill" onclick="setQuickFilter('available', this)">🟢 المتاحة فقط</button>
+        <button type="button" class="filter-pill" onclick="setQuickFilter('high_price', this)">💰 الأعلى نولون</button>
+        <button type="button" class="filter-pill" onclick="setQuickFilter('mine', this)">🚛 حمولاتي المحجوزة</button>
+    </div>
 
     <!-- قائمة الحمولات -->
     <div id="cargoList">جاري تحميل الحمولات المعزولة...</div>
 
-    <!-- شريط التنقل السفلي الموحد -->
+    <!-- نافذة إضافة حمولة جديدة -->
+    <div id="newCargoModal" class="modal-backdrop">
+        <div class="modal-card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+                <h3 style="font-size:15px; color:var(--primary);">➕ نشر حمولة جديدة في السوق</h3>
+                <button type="button" onclick="closeNewCargoModal()" style="background:none; border:none; font-size:18px; color:var(--muted-text); cursor:pointer;">✕</button>
+            </div>
+            <form id="new-cargo-form" onsubmit="submitNewCargo(event)">
+                <input type="text" id="cargo-from" placeholder="📍 من (نقطة التحميل - مثال: شبرامنت، الجيزة)" required>
+                <input type="text" id="cargo-to" placeholder="🏁 إلى (وجهة التفريغ - مثال: الإسكندرية)" required>
+                <input type="text" id="cargo-type" placeholder="📦 نوع الحمولة والوزن (مثال: أعلاف 5 طن)" required>
+                <input type="number" id="cargo-price" placeholder="💰 قيمة النولون (ج.م)" required>
+                <input type="tel" id="cargo-phone" placeholder="📞 رقم هاتف التواصل (مثال: 01114099799)" required>
+                <input type="text" id="cargo-time" placeholder="⏰ موعد التحميل (مثال: اليوم الساعة 4 عصراً)" value="فوري / اليوم">
+                <div style="display:flex; gap:8px; margin-top:4px;">
+                    <button type="submit" class="claim-btn" style="flex:1;">🚀 نشر الحمولة الآن</button>
+                    <button type="button" onclick="closeNewCargoModal()" class="share-btn">إلغاء</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- شريط التنقل السفلي الموحد (متوافق مع drivers-community.html) -->
     <nav class="bottom-nav">
         <button class="bottom-nav-item" onclick="navigateToPage('index.html')">
             <span class="icon">🏠</span>
@@ -134,7 +217,7 @@
             <span class="icon">🚀</span>
             <span>العمليات</span>
         </button>
-        <button class="bottom-nav-item" onclick="navigateToPage('driver-community.html')">
+        <button class="bottom-nav-item" onclick="navigateToPage('drivers-community.html')">
             <span class="icon">💬</span>
             <span>المجتمع</span>
         </button>
@@ -144,6 +227,26 @@
     <script src="capacitor.js"></script>
 
     <script>
+        // مزامنة الوضع الليلي مع التطبيق الرئيسي
+        if (localStorage.getItem('dark_mode') === 'true') {
+            document.body.classList.add('dark-mode');
+        }
+
+        // تسجيل Service Worker للعمل بدون إنترنت
+        if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('sw.js').catch(() => {});
+            });
+        }
+
+        // حماية النصوص من ثغرات XSS
+        function escapeHTML(str) {
+            if (str === null || str === undefined) return '';
+            return String(str).replace(/[&<>'"]/g,
+                tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag] || tag)
+            );
+        }
+
         // ==========================================
         // 1. استقبال بيانات الجلسة الموحدة من الصفحة الرئيسية
         // ==========================================
@@ -162,7 +265,7 @@
 
             async init() {
                 if (!this.isNative()) return;
-                const { App, StatusBar, SplashScreen } = window.Capacitor.Plugins;
+                const { App, StatusBar, SplashScreen } = window.Capacitor.Plugins || {};
 
                 if (StatusBar) {
                     try {
@@ -187,18 +290,18 @@
             },
 
             async vibrate(style = 'LIGHT') {
-                if (this.isNative() && window.Capacitor.Plugins.Haptics) {
+                if (this.isNative() && window.Capacitor.Plugins?.Haptics) {
                     try {
                         await window.Capacitor.Plugins.Haptics.impact({ style });
                         return;
                     } catch (e) {}
                 }
-                if ('vibrate' in navigator) navigator.vibrate(60);
+                if ('vibrate' in navigator) navigator.vibrate(45);
             },
 
             async shareCargo(title, text) {
                 await this.vibrate('MEDIUM');
-                if (this.isNative() && window.Capacitor.Plugins.Share) {
+                if (this.isNative() && window.Capacitor.Plugins?.Share) {
                     try {
                         await window.Capacitor.Plugins.Share.share({
                             title: title,
@@ -230,6 +333,7 @@
         };
         let currentCompanyId = activeCompanyId || 'company_main';
         let allCargoData = [];
+        let currentQuickFilter = 'all';
 
         window._activeUnsubscribers = [];
 
@@ -346,25 +450,132 @@
                 });
 
                 allCargoData.sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0));
+                const countEl = document.getElementById('count-all');
+                if (countEl) countEl.innerText = allCargoData.length;
                 filterCargoList();
             });
 
             window._activeUnsubscribers.push(unsubCargo);
         }
 
+        window.setQuickFilter = function(mode, btn) {
+            currentQuickFilter = mode;
+            document.querySelectorAll('.filter-pill').forEach(p => p.classList.remove('active'));
+            if (btn) btn.classList.add('active');
+            filterCargoList();
+        };
+
         window.filterCargoList = function() {
             const queryVal = document.getElementById('searchBar').value.toLowerCase().trim();
-            const filtered = allCargoData.filter(c => 
+            let filtered = allCargoData.filter(c => 
                 (c.from && c.from.toLowerCase().includes(queryVal)) || 
                 (c.to && c.to.toLowerCase().includes(queryVal)) ||
                 (c.type && c.type.toLowerCase().includes(queryVal)) ||
-                (c.item && c.item.toLowerCase().includes(queryVal))
+                (c.item && c.item.toLowerCase().includes(queryVal)) ||
+                (String(c.price || '').includes(queryVal))
             );
+
+            if (currentQuickFilter === 'available') {
+                filtered = filtered.filter(c => c.status !== 'claimed' && !c.claimedBy);
+            } else if (currentQuickFilter === 'mine') {
+                filtered = filtered.filter(c => c.claimedBy === currentDriverProfile.name);
+            } else if (currentQuickFilter === 'high_price') {
+                filtered = [...filtered].sort((a, b) => Number(b.price || 0) - Number(a.price || 0));
+            }
+
             renderUI(filtered);
         };
 
-        window.shareCargoItem = function(from, to, type, price, phone) {
-            const msg = `🚚 حمولة متاحة عبر أسطورة الطريق:\n📍 المسار: من ${from || 'غير محدد'} إلى ${to || 'غير محدد'}\n📦 النوع: ${type || 'عام'}\n💰 النولون: ${price || 0} ج.م\n📞 للتواصل: ${phone || 'غير مسجل'}`;
+        window.openNewCargoModal = function() {
+            CapacitorNative.vibrate('LIGHT');
+            document.getElementById('newCargoModal').style.display = 'flex';
+        };
+
+        window.closeNewCargoModal = function() {
+            document.getElementById('newCargoModal').style.display = 'none';
+        };
+
+        window.submitNewCargo = async function(e) {
+            e.preventDefault();
+            if (!window.db || !window.firebaseModules) return;
+            const { doc, setDoc } = window.firebaseModules;
+
+            const newId = String(Date.now());
+            const cargoObj = {
+                id: newId,
+                companyId: currentCompanyId,
+                from: document.getElementById('cargo-from').value.trim(),
+                to: document.getElementById('cargo-to').value.trim(),
+                type: document.getElementById('cargo-type').value.trim(),
+                price: Number(document.getElementById('cargo-price').value || 0),
+                phone: document.getElementById('cargo-phone').value.trim(),
+                time: document.getElementById('cargo-time').value.trim() || 'اليوم',
+                postedBy: currentDriverProfile.name,
+                status: 'available',
+                timestamp: Date.now()
+            };
+
+            try {
+                await setDoc(doc(window.db, 'cargo', newId), cargoObj);
+                document.getElementById('new-cargo-form').reset();
+                closeNewCargoModal();
+                CapacitorNative.vibrate('MEDIUM');
+                alert('تم نشر الحمولة في السوق بنجاح! 🚚🚀');
+            } catch (err) {
+                alert('تعذر نشر الحمولة: ' + err.message);
+            }
+        };
+
+        window.claimCargoItem = async function(cargoId) {
+            const c = allCargoData.find(item => String(item.id) === String(cargoId));
+            if (!c) return;
+            if (!confirm(`هل تريد حجز وتأكيد هذه الحمولة (${c.from} ➔ ${c.to}) لحسابك؟`)) return;
+
+            const { doc, setDoc } = window.firebaseModules;
+            try {
+                await setDoc(doc(window.db, 'cargo', String(cargoId)), {
+                    status: 'claimed',
+                    claimedBy: currentDriverProfile.name,
+                    claimedAt: new Date().toLocaleString('ar-EG')
+                }, { merge: true });
+
+                // إنشاء شحنة مرتبطة تلقائياً في سجل الرحلات الرئيسي
+                const shipId = 'CG-' + String(cargoId).slice(-6);
+                await setDoc(doc(window.db, 'shipments', shipId), {
+                    id: shipId,
+                    companyId: currentCompanyId,
+                    name: c.postedBy || 'عميل سوق الحمولات',
+                    phone: c.phone || '',
+                    address: `${c.from || ''} ➔ ${c.to || ''}`,
+                    item: c.type || c.item || 'حمولة سوق',
+                    price: Number(c.price || 0),
+                    assignedDriver: currentDriverProfile.name,
+                    status: 'في الطريق',
+                    date: new Date().toLocaleDateString('ar-EG')
+                }, { merge: true });
+
+                CapacitorNative.vibrate('MEDIUM');
+                alert('✅ تم حجز الحمولة وإضافتها إلى رحلاتك النشطة بنجاح!');
+            } catch (err) {
+                alert('تعذر حجز الحمولة: ' + err.message);
+            }
+        };
+
+        window.deleteCargoItem = async function(cargoId) {
+            if (!isUserAdmin()) return;
+            if (!confirm('هل أنت متأكد من حذف هذه الحمولة نهائياً؟')) return;
+            const { doc, deleteDoc } = window.firebaseModules;
+            try {
+                await deleteDoc(doc(window.db, 'cargo', String(cargoId)));
+            } catch (err) {
+                alert('خطأ أثناء الحذف: ' + err.message);
+            }
+        };
+
+        window.shareCargoItem = function(cargoId) {
+            const c = allCargoData.find(item => String(item.id) === String(cargoId));
+            if (!c) return;
+            const msg = `🚚 حمولة متاحة عبر أسطورة الطريق:\n📍 المسار: من ${c.from || 'غير محدد'} إلى ${c.to || 'غير محدد'}\n📦 النوع: ${c.type || c.item || 'عام'}\n💰 النولون: ${c.price || 0} ج.م\n📞 للتواصل: ${c.phone || 'غير مسجل'}`;
             CapacitorNative.shareCargo('حمولة متاحة - أسطورة الطريق', msg);
         };
 
@@ -372,27 +583,34 @@
             const container = document.getElementById('cargoList');
             if (!container) return;
             if (data.length === 0) {
-                container.innerHTML = `<div style="text-align:center; padding:20px; color:#64748b;">لا توجد حمولات تطابق بحثك لشراكتك ❌</div>`;
+                container.innerHTML = `<div style="text-align:center; padding:24px; color:var(--muted-text); background:var(--card-bg); border-radius:14px; border:1px solid var(--border-color);">لا توجد حمولات تطابق بحثك حالياً 📦</div>`;
                 return;
             }
+            const adminFlag = isUserAdmin();
             container.innerHTML = data.map(c => {
                 const cleanPhone = String(c.phone || '').replace(/[^0-9]/g, '');
                 const waPhone = cleanPhone.startsWith('0') ? '2' + cleanPhone : (cleanPhone.startsWith('20') ? cleanPhone : '20' + cleanPhone);
+                const isClaimed = c.status === 'claimed' || !!c.claimedBy;
+                const safeId = escapeHTML(c.id);
+
                 return `
-                <div class="cargo-item">
+                <div class="cargo-item ${isClaimed ? 'claimed' : ''}">
                     <div class="cargo-header">
-                        <span class="cargo-route">📍 ${c.from || 'غير محدد'} ➔ ${c.to || 'غير محدد'}</span>
-                        <span class="price-tag">${c.price || 0} ج.م</span>
+                        <span class="cargo-route">📍 ${escapeHTML(c.from || 'غير محدد')} ➔ ${escapeHTML(c.to || 'غير محدد')}</span>
+                        <span class="price-tag">${Number(c.price || 0).toLocaleString()} ج.م</span>
                     </div>
-                    <div style="font-size: 12px; color: #64748b; margin-bottom: 10px;">
-                        <div>📦 النوع / الحمولة: <b>${c.type || c.item || 'عام'}</b></div>
-                        <div>⏰ الموعد / التاريخ: ${c.time || c.date || 'اليوم'}</div>
-                        ${c.companyId ? `<div>🏢 الشركة: <b>${c.companyId}</b></div>` : ''}
+                    <div style="font-size: 12px; color: var(--muted-text); line-height:1.7; margin-bottom: 10px;">
+                        <div>📦 النوع / الحمولة: <b style="color:var(--text-color);">${escapeHTML(c.type || c.item || 'عام')}</b></div>
+                        <div>⏰ الموعد / التاريخ: ${escapeHTML(c.time || c.date || 'اليوم')}</div>
+                        ${c.companyId ? `<div>🏢 الشركة: <b>${escapeHTML(c.companyId)}</b></div>` : ''}
+                        ${isClaimed ? `<div style="color:var(--success); font-weight:bold;">✅ محجوزة بواسطة السائق: ${escapeHTML(c.claimedBy)}</div>` : ''}
                     </div>
                     <div class="cargo-actions-row">
-                        <a href="https://wa.me/${waPhone}" onclick="CapacitorNative.vibrate('MEDIUM')" class="whatsapp-btn"><i class="fa-brands fa-whatsapp"></i> واتساب</a>
-                        <a href="tel:${c.phone || ''}" onclick="CapacitorNative.vibrate('MEDIUM')" class="call-btn"><i class="fa-solid fa-phone"></i> اتصال</a>
-                        <button type="button" onclick="shareCargoItem('${(c.from||'').replace(/'/g, '')}', '${(c.to||'').replace(/'/g, '')}', '${(c.type||c.item||'عام').replace(/'/g, '')}', '${c.price||0}', '${c.phone||''}')" class="share-btn" title="مشاركة الحمولة"><i class="fa-solid fa-share-nodes"></i></button>
+                        ${!isClaimed ? `<button type="button" onclick="claimCargoItem('${safeId}')" class="claim-btn">✅ حجز الحمولة</button>` : ''}
+                        <a href="https://wa.me/${encodeURIComponent(waPhone)}" target="_blank" rel="noopener" onclick="CapacitorNative.vibrate('MEDIUM')" class="whatsapp-btn"><i class="fa-brands fa-whatsapp"></i> واتساب</a>
+                        <a href="tel:${escapeHTML(c.phone || '')}" onclick="CapacitorNative.vibrate('MEDIUM')" class="call-btn"><i class="fa-solid fa-phone"></i> اتصال</a>
+                        <button type="button" onclick="shareCargoItem('${safeId}')" class="share-btn" title="مشاركة الحمولة"><i class="fa-solid fa-share-nodes"></i></button>
+                        ${adminFlag ? `<button type="button" onclick="deleteCargoItem('${safeId}')" class="del-btn" title="حذف">🗑️</button>` : ''}
                     </div>
                 </div>
             `}).join('');
