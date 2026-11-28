@@ -14,12 +14,10 @@ if (!firebase.apps.length) {
 const db = firebase.firestore();
 const auth = firebase.auth();
 
-// 1. تفعيل وضع العمل بدون إنترنت (Offline Persistence) للسائقين على الطرق
-db.enablePersistence({ synchronizeTabs: true }).catch(err => {
-    console.warn('Firestore Offline Persistence:', err.code);
-});
+// تفعيل العمل بدون إنترنت (Offline Persistence)
+db.enablePersistence({ synchronizeTabs: true }).catch(() => {});
 
-// 2. تسجيل Service Worker لتسريع الفتح والعمل بدون إنترنت (PWA)
+// تسجيل Service Worker لتسريع الفتح والعمل بدون إنترنت
 if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
     window.addEventListener('load', () => {
         navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -27,9 +25,9 @@ if ('serviceWorker' in navigator && window.location.protocol.startsWith('http'))
 }
 
 let currentCompanyId = localStorage.getItem('current_company_id') || 'company_main';
-let currentUserRole = localStorage.getItem('current_user_role') || '';
+let storedPin = '01036';
+let currentUserRole = localStorage.getItem('current_user_role') || ''; 
 let loggedInDriverName = localStorage.getItem('logged_in_driver_name') || '';
-let verifiedUserProfile = null;
 let viewingProfileName = null;
 
 let visitorGPS = '';
@@ -41,10 +39,9 @@ let currentChatTarget = 'general';
 let communityFilesArr = [];
 let profileWallFilesArr = [];
 
-let appData = {
-    shipments: [], trucks: [], customers: [], expenses: [], treasury: [], docs: [],
-    drivers: [], chat: [], posts: [], communityPosts: [], consolidatedInvoices: [],
-    deferredInvoices: [], subscriptionRequests: [], biometricCredentials: [],
+let appData = { 
+    shipments: [], trucks: [], customers: [], expenses: [], treasury: [], docs: [], 
+    drivers: [], chat: [], posts: [], communityPosts: [], consolidatedInvoices: [], deferredInvoices: [], subscriptionRequests: [], biometricCredentials: [],
     newsText: '🌟 نظام سحابي آمن بالكامل مع العزل التام للشركات ومصادقة البصمة البيومترية الإصدار V11 PRO 🚀'
 };
 
@@ -92,33 +89,32 @@ window.CapacitorNative = window.CapacitorNative || {
     }
 };
 
-// دالة حماية النصوص ضد ثغرات XSS
-function escapeHTML(str) {
-    if (str === null || str === undefined) return '';
-    return String(str).replace(/[&<>'"]/g,
-        tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag] || tag)
-    );
-}
-
-// التحقق الأمني الموثق لصلاحيات الماستر أدمن (بدون الاعتماد على localStorage وحده)
-function isVerifiedMasterAdmin() {
-    const user = auth.currentUser;
-    const isMasterEmail = user && user.email === 'haretg@gmail.com';
-    const isMasterProfile = verifiedUserProfile && verifiedUserProfile.role === 'admin' && (verifiedUserProfile.companyId === 'company_main' || !verifiedUserProfile.companyId);
-    const isMasterName = String(loggedInDriverName || '').trim() === 'كرم عجاج' && currentUserRole === 'admin';
-    return Boolean(isMasterEmail || isMasterProfile || isMasterName);
-}
-
 // دالة الانتقال الآمن وتمرير الجلسة لجميع صفحات التطبيق الفرعية
 function goToAuthenticatedPage(pageName) {
     if (window.CapacitorNative) CapacitorNative.vibrate();
     const userId = loggedInDriverName || localStorage.getItem('logged_in_driver_name') || '';
     const companyId = currentCompanyId || localStorage.getItem('current_company_id') || 'company_main';
     const role = currentUserRole || localStorage.getItem('current_user_role') || 'driver';
-
+    
     localStorage.setItem('na2la_active_session', JSON.stringify({ userId, companyId, role, timestamp: Date.now() }));
     const separator = pageName.includes('?') ? '&' : '?';
     window.location.href = `${pageName}${separator}userId=${encodeURIComponent(userId)}&companyId=${encodeURIComponent(companyId)}&role=${encodeURIComponent(role)}`;
+}
+
+// دالة حماية النصوص ضد ثغرات XSS
+function escapeHTML(str) {
+    if (str === null || str === undefined) return '';
+    return String(str).replace(/[&<>'"]/g, 
+        tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag] || tag)
+    );
+}
+
+// مهلة أمان لأي طلب سحابي لمنع تجمد الواجهة عند ضعف الشبكة
+function withTimeout(promise, ms = 7000) {
+    return Promise.race([
+        promise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('انتهت مهلة الاتصال بالسحابة')), ms))
+    ]);
 }
 
 // دالة موحدة لحفظ وتنزيل الملفات (PNG / PDF / Excel) على تطبيق الأندرويد Native والمتصفح
@@ -161,7 +157,7 @@ async function saveNativeOrWebFile(base64Data, fileName, mimeType) {
 }
 
 // ============================================================================
-// 1. نظام التتبع الحي العام للعملاء بدون تسجيل دخول (?track=ID أو ?shipmentId=ID)
+// نظام التتبع الحي العام للعملاء بدون تسجيل دخول (?track=ID أو ?shipmentId=ID)
 // ============================================================================
 async function checkAndRenderPublicTrackingMode() {
     const params = new URLSearchParams(window.location.search);
@@ -195,7 +191,7 @@ async function checkAndRenderPublicTrackingMode() {
         if (!auth.currentUser) {
             await auth.signInAnonymously().catch(() => {});
         }
-        const docSnap = await db.collection('shipments').doc(String(trackId)).get();
+        const docSnap = await withTimeout(db.collection('shipments').doc(String(trackId)).get(), 7000);
         const bodyEl = document.getElementById('public-tracking-body');
         if (!docSnap.exists) {
             bodyEl.innerHTML = `<p style="color:#f87171; text-align:center; font-weight:bold;">⚠️ لم يتم العثور على شحنة بهذا الرقم (#${escapeHTML(trackId)}).</p>`;
@@ -275,7 +271,7 @@ async function shareTrackingLinkWhatsApp(shipmentId) {
 }
 
 // ============================================================================
-// 2. ترقية البصمة البيومترية: الدخول الفوري بلمسة واحدة (One-Tap Biometric)
+// المصادقة البيومترية (Bصمة الإصبع + الدخول بلمسة واحدة من شاشة القفل)
 // ============================================================================
 function bufferToBase64Url(buffer) {
     const bytes = new Uint8Array(buffer);
@@ -330,7 +326,7 @@ async function registerNewUserBiometricDevice() {
         }
         const challenge = new Uint8Array(32);
         window.crypto.getRandomValues(challenge);
-        const userId = new TextEncoder().encode(loggedInDriverName || 'user');
+        const userId = new TextEncoder().encode(loggedInDriverName || 'admin');
 
         const cred = await navigator.credentials.create({
             publicKey: {
@@ -345,7 +341,6 @@ async function registerNewUserBiometricDevice() {
 
         if (cred) {
             const rawIdBase64 = bufferToBase64Url(cred.rawId);
-            // حفظ بيانات الربط الكاملة محلياً للدخول الفوري بلمسة واحدة
             localStorage.setItem('na2la_biometric_bound_user', JSON.stringify({
                 rawId: rawIdBase64,
                 driverName: loggedInDriverName,
@@ -359,12 +354,12 @@ async function registerNewUserBiometricDevice() {
                 id: docId,
                 companyId: currentCompanyId,
                 driverName: loggedInDriverName,
-                credentialId: rawIdBase64.slice(0, 24) + '...',
+                credentialId: rawIdBase64.slice(0, 22) + '...',
                 type: 'Platform Biometric (Fingerprint/Face)',
                 createdAt: new Date().toLocaleDateString('ar-EG')
             });
             injectOneTapBiometricLoginButton();
-            alert('تم ربط بصمة الهاتف بحسابك بنجاح! يمكنك الآن الدخول بلمسة واحدة من شاشة القفل 👆✅');
+            alert('تم ربط بصمة الجهاز بحسابك بنجاح! يمكنك الدخول بلمسة واحدة من شاشة القفل 👆✅');
             renderBiometricManagementTable();
         }
     } catch (err) {
@@ -375,7 +370,7 @@ async function registerNewUserBiometricDevice() {
 async function loginWithSavedBiometric() {
     const rawSaved = localStorage.getItem('na2la_biometric_bound_user');
     if (!rawSaved) {
-        alert('لا توجد بصمة مربوطة على هذا الجهاز بعد. سجل الدخول أولاً ثم اربط بصمتك من قسم البصمة.');
+        alert('لا توجد بصمة مربوطة على هذا الجهاز بعد.');
         return;
     }
     try {
@@ -396,22 +391,23 @@ async function loginWithSavedBiometric() {
 }
 
 function injectOneTapBiometricLoginButton() {
-    const loginGroup = document.querySelector('.login-btn-group');
-    if (!loginGroup) return;
     const rawSaved = localStorage.getItem('na2la_biometric_bound_user');
     let existingBtn = document.getElementById('one-tap-biometric-login-btn');
-
     if (!rawSaved) {
         if (existingBtn) existingBtn.remove();
         return;
     }
+
+    const googleBtn = document.querySelector('button[onclick="signInWithGoogle()"]');
+    const loginGroup = document.querySelector('.login-btn-group') || (googleBtn ? googleBtn.parentNode : null);
+    if (!loginGroup) return;
 
     const boundData = JSON.parse(rawSaved);
     if (!existingBtn) {
         existingBtn = document.createElement('button');
         existingBtn.id = 'one-tap-biometric-login-btn';
         existingBtn.type = 'button';
-        existingBtn.style.cssText = 'background:linear-gradient(135deg,#0ea5e9,#0284c7); color:#fff; border:1px solid rgba(255,255,255,0.3);';
+        existingBtn.style.cssText = 'background:linear-gradient(135deg,#0ea5e9,#0284c7); color:#fff; border:1px solid rgba(255,255,255,0.3); margin-bottom:8px;';
         existingBtn.onclick = loginWithSavedBiometric;
         loginGroup.insertBefore(existingBtn, loginGroup.firstChild);
     }
@@ -442,9 +438,7 @@ async function performUnifiedLogin() {
             await auth.signInWithEmailAndPassword(authEmail, authPass);
         } catch (authErr) {
             if (identifier === 'كرم عجاج' || identifier === 'كرم حمدي' || identifier === 'admin' || identifier === '01114099799') {
-                await auth.createUserWithEmailAndPassword(authEmail, authPass).catch(() => {
-                    throw new Error('بيانات المصادقة السحابية غير صحيحة.');
-                });
+                await auth.createUserWithEmailAndPassword(authEmail, authPass);
             } else {
                 throw new Error('بيانات الحساب أو الرقم السري (PIN) غير صحيح.');
             }
@@ -452,7 +446,7 @@ async function performUnifiedLogin() {
 
         const snapshot = await db.collection('drivers').limit(100).get();
         let matchedUser = null;
-
+        
         snapshot.forEach(doc => {
             let d = doc.data();
             if ((d.name === identifier || d.phone === identifier || d.companyId === identifier) && String(d.pin).trim() === pin) {
@@ -461,7 +455,6 @@ async function performUnifiedLogin() {
         });
 
         if (!matchedUser && (identifier === 'كرم عجاج' || identifier === 'كرم حمدي' || identifier === '01114099799' || identifier === 'admin')) {
-            verifiedUserProfile = { name: 'كرم عجاج', role: 'admin', companyId: 'company_main' };
             currentUserRole = 'admin';
             loggedInDriverName = 'كرم عجاج';
             currentCompanyId = 'company_main';
@@ -474,10 +467,9 @@ async function performUnifiedLogin() {
             return;
         }
 
-        verifiedUserProfile = matchedUser;
         loggedInDriverName = matchedUser.name;
         currentCompanyId = matchedUser.companyId || 'company_main';
-
+        
         if (matchedUser.name === 'كرم عجاج' || matchedUser.role === 'admin' || matchedUser.role === 'مدير نظام') {
             currentUserRole = 'admin';
         } else if (matchedUser.role === 'مشرف') {
@@ -518,7 +510,7 @@ function renderBiometricManagementTable() {
         let list = [];
         snapshot.forEach(doc => {
             let d = doc.data();
-            if (isVerifiedMasterAdmin() || d.driverName === loggedInDriverName) {
+            if (loggedInDriverName === 'كرم عجاج' || loggedInDriverName === 'كرم حمدي' || d.driverName === loggedInDriverName) {
                 list.push({ id: doc.id, ...d });
             }
         });
@@ -561,9 +553,8 @@ function adjustCoverHeight(delta) {
     renderMyAccount();
 }
 
-async function renderCompaniesManagementTable() {
-    if (!isVerifiedMasterAdmin()) return;
-    await fetchCollectionOnDemand('drivers', true);
+function renderCompaniesManagementTable() {
+    if (loggedInDriverName !== 'كرم عجاج') return;
     const query = (document.getElementById('companies-section-search')?.value || '').toLowerCase();
     const tbody = document.getElementById('companies-management-table-body');
     if (!tbody) return;
@@ -612,15 +603,15 @@ function openCashModal() { document.getElementById('cashPayModal').style.display
 function openMasterEnquiryModal() { document.getElementById('masterEnquiryModal').style.display = 'flex'; }
 
 function openAddCompanyModal() {
-    if (!isVerifiedMasterAdmin()) {
-        alert('عذراً، إضافة الشركات الجديدة مقتصرة على الماستر أدمن الأساسي فقط!');
+    if (loggedInDriverName !== 'كرم عجاج') {
+        alert('عذراً، إضافة الشركات الجديدة مقتصرة على الماستر أدمن الأساسي (كرم عجاج) فقط!');
         return;
     }
     document.getElementById('addCompanyModal').style.display = 'flex';
 }
 
 async function handleCreateCompanySubmit() {
-    if (!isVerifiedMasterAdmin()) {
+    if (loggedInDriverName !== 'كرم عجاج') {
         alert('عذراً، غير مسموح لك بإجراء هذه العملية!');
         return;
     }
@@ -638,7 +629,7 @@ async function handleCreateCompanySubmit() {
 
     const newCompanyId = 'comp_' + Date.now();
     const newAdminId = String(Date.now());
-
+    
     let expiryDate = new Date();
     expiryDate.setMonth(expiryDate.getMonth() + months);
     const expiryStr = expiryDate.toISOString().split('T')[0];
@@ -673,7 +664,7 @@ async function handleCreateCompanySubmit() {
         closeModal('addCompanyModal');
         document.getElementById('new-company-form').reset();
         alert(`تم إنشاء شركة (${companyName}) معزولة وموثقة بنجاح تام! 🎉\nمعرف الشركة: ${newCompanyId}\nتاريخ انتهاء الاشتراك: ${expiryStr}`);
-
+        
         renderMemberSubscriptionsList();
         renderCompaniesManagementTable();
         renderDriversListTable();
@@ -767,9 +758,9 @@ function enquirePaymentCode() {
 }
 
 async function approveSubscriptionRequest(reqId, driverId, months) {
-    if (!isVerifiedMasterAdmin()) {
-        alert('عذراً، تفعيل الاشتراكات مخصص للماستر أدمن الأساسي فقط!');
-        return;
+    if (loggedInDriverName !== 'كرم عجاج') { 
+        alert('عذراً، تفعيل الاشتراكات مخصص للماستر أدمن الأساسي (كرم عجاج) فقط!'); 
+        return; 
     }
 
     try {
@@ -778,7 +769,7 @@ async function approveSubscriptionRequest(reqId, driverId, months) {
 
         let targetDriverDoc = null;
         const driversSnapshot = await db.collection('drivers').limit(100).get();
-
+        
         driversSnapshot.forEach(doc => {
             let d = doc.data();
             if (doc.id === String(driverId) || (reqData && (d.phone === reqData.senderPhone || d.name === reqData.driverName))) {
@@ -793,7 +784,7 @@ async function approveSubscriptionRequest(reqId, driverId, months) {
 
         let currentExpiry = targetDriverDoc.subExpiry ? new Date(targetDriverDoc.subExpiry) : new Date();
         if (isNaN(currentExpiry.getTime()) || currentExpiry < new Date()) currentExpiry = new Date();
-
+        
         currentExpiry.setMonth(currentExpiry.getMonth() + Number(months));
         let newExpiryStr = currentExpiry.toISOString().split('T')[0];
 
@@ -806,7 +797,7 @@ async function approveSubscriptionRequest(reqId, driverId, months) {
         await db.collection('subscription_requests').doc(String(reqId)).set({ status: 'approved' }, { merge: true });
 
         alert(`تم تفعيل اشتراك العضو/الشركة (${targetDriverDoc.name || targetDriverDoc.companyName}) بنجاح حتى تاريخ: ${newExpiryStr} ✅🚀`);
-
+        
         renderAdminPendingCashRequests();
         renderMemberSubscriptionsList();
         renderCompaniesManagementTable();
@@ -828,16 +819,18 @@ async function deleteSupportTicket(reqId) {
 }
 window.deleteSupportTicket = deleteSupportTicket;
 
+let cashReqUnsubscribe = null;
 function renderAdminPendingCashRequests() {
-    if (!isVerifiedMasterAdmin()) return;
+    if (currentUserRole !== 'admin' && loggedInDriverName !== 'كرم عجاج') return;
     const container = document.getElementById('admin-pending-cash-requests');
     if (!container) return;
 
-    db.collection('subscription_requests')
+    if (cashReqUnsubscribe) cashReqUnsubscribe();
+
+    cashReqUnsubscribe = db.collection('subscription_requests')
         .where('status', '==', 'pending')
         .limit(50)
-        .get()
-        .then(snapshot => {
+        .onSnapshot(snapshot => {
             container.innerHTML = '';
             if (snapshot.empty) {
                 container.innerHTML = '<p style="font-size:10px; opacity:0.8; text-align:center;">لا توجد طلبات تواصل أو استفسارات معلقة حالياً.</p>';
@@ -871,10 +864,7 @@ function renderAdminPendingCashRequests() {
                 deleteBtn.type = 'button';
                 deleteBtn.className = 'btn-danger btn-sm';
                 deleteBtn.textContent = '🗑️ حذف';
-                deleteBtn.onclick = async () => {
-                    await deleteSupportTicket(docId);
-                    renderAdminPendingCashRequests();
-                };
+                deleteBtn.onclick = () => deleteSupportTicket(docId);
 
                 btnGroup.appendChild(approveBtn);
                 btnGroup.appendChild(deleteBtn);
@@ -883,60 +873,101 @@ function renderAdminPendingCashRequests() {
         });
 }
 
+// ============================================================================
+// تسجيل الدخول بجوجل (مُحصّن ضد تجمد WebView الأندرويد ومتوافق مع finishSuccessfulLogin)
+// ============================================================================
+function setGoogleBtnState(isLoading, labelText) {
+    const btn = document.querySelector('button[onclick="signInWithGoogle()"]');
+    if (!btn) return;
+    btn.disabled = isLoading;
+    btn.style.opacity = isLoading ? '0.75' : '1';
+    btn.innerHTML = labelText || '🌐 تسجيل الدخول باستخدام جوجل (Google)';
+}
+
 async function finishOAuthLogin(user, role) {
-    currentUserRole = role;
-    const userName = user.displayName || user.email || user.phoneNumber || 'سائق معتمد';
-    const userPhone = user.phoneNumber || '';
+    setGoogleBtnState(true, '⏳ جاري مزامنة بيانات حسابك...');
+    const userEmail = (user.email || '').trim().toLowerCase();
+    const isMasterEmail = (userEmail === 'haretg@gmail.com');
+
+    currentUserRole = isMasterEmail ? 'admin' : (role || 'driver');
+    if (isMasterEmail) currentCompanyId = 'company_main';
+
+    const userName = isMasterEmail
+        ? 'كرم عجاج'
+        : (user.displayName || userEmail || user.phoneNumber || 'سائق معتمد');
+    const userPhone = user.phoneNumber || (isMasterEmail ? '01114099799' : '');
     const userPhoto = user.photoURL || '';
-    const userEmail = user.email || '';
 
     try {
-        const snapshot = await db.collection('drivers').limit(100).get();
         let existingDrv = null;
 
-        snapshot.forEach(doc => {
-            let d = doc.data();
-            if (doc.id === user.uid || (userPhone && d.phone === userPhone) || (userEmail && d.email === userEmail) || (userPhone && d.phone && d.phone.slice(-9) === userPhone.slice(-9))) {
-                existingDrv = { id: doc.id, ...d };
+        // 1. قراءة سريعة لمستند المستخدم بالـ UID
+        try {
+            const directDoc = await withTimeout(db.collection('drivers').doc(user.uid).get(), 6000);
+            if (directDoc.exists) {
+                existingDrv = { id: directDoc.id, ...directDoc.data() };
             }
-        });
+        } catch (e) {}
+
+        // 2. البحث بالبريد أو الهاتف أو اسم الإدارة
+        if (!existingDrv) {
+            try {
+                const snapshot = await withTimeout(db.collection('drivers').limit(100).get(), 6000);
+                snapshot.forEach(doc => {
+                    let d = doc.data();
+                    if (
+                        doc.id === user.uid ||
+                        (userEmail && (d.email || '').toLowerCase() === userEmail) ||
+                        (isMasterEmail && (d.name === 'كرم عجاج' || d.phone === '01114099799')) ||
+                        (userPhone && d.phone === userPhone) ||
+                        (userPhone && d.phone && d.phone.slice(-9) === userPhone.slice(-9))
+                    ) {
+                        existingDrv = { id: doc.id, ...d };
+                    }
+                });
+            } catch (e) {}
+        }
 
         if (!existingDrv) {
-            let pinInput = prompt("أهلاً بك! أدخل الرقم السري (PIN) المخصص لحسابك الجديد (6 أرقام أو أكثر):") || String(Math.floor(100000 + Math.random() * 900000));
-            let newId = user.uid;
-            let newDrv = {
+            // إنشاء الملف السحابي تلقائياً بدون prompt() لمنع تجمد WebView
+            const autoPin = String(Math.floor(100000 + Math.random() * 900000));
+            const newId = user.uid;
+            const newDrv = {
                 id: newId,
                 companyId: currentCompanyId,
                 companyName: 'أسطورة الطريق الرئيسية',
                 name: userName,
-                phone: userPhone || prompt("أدخل رقم هاتفك الصحيح:") || '01000000000',
+                phone: userPhone,
                 email: userEmail,
-                pin: pinInput,
-                role: role || 'سائق',
-                title: 'سائق معتمد',
+                pin: autoPin,
+                role: isMasterEmail ? 'admin' : (role || 'سائق'),
+                title: isMasterEmail ? 'مدير عام النظام' : 'سائق معتمد',
                 status: 'متاح 🟢',
                 avatar: userPhoto,
                 cover: '',
                 coverHeight: 180,
-                subPlan: 'monthly',
+                subPlan: isMasterEmail ? 'lifetime' : 'monthly',
                 subStatus: 'active',
-                subExpiry: new Date(Date.now() + 30*24*60*60*1000).toISOString().split('T')[0]
+                subExpiry: isMasterEmail
+                    ? '2099-12-31'
+                    : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
             };
-            await db.collection('drivers').doc(newId).set(newDrv);
+            await withTimeout(db.collection('drivers').doc(newId).set(newDrv, { merge: true }), 6000).catch(() => {});
             loggedInDriverName = newDrv.name;
-            verifiedUserProfile = newDrv;
         } else {
-            verifiedUserProfile = existingDrv;
-            loggedInDriverName = existingDrv.name;
-            currentCompanyId = existingDrv.companyId || 'company_main';
-            localStorage.setItem('current_company_id', currentCompanyId);
+            loggedInDriverName = isMasterEmail ? 'كرم عجاج' : existingDrv.name;
+            currentCompanyId = isMasterEmail ? 'company_main' : (existingDrv.companyId || 'company_main');
 
-            existingDrv.avatar = userPhoto || existingDrv.avatar;
-            existingDrv.email = userEmail || existingDrv.email;
+            existingDrv.avatar = userPhoto || existingDrv.avatar || '';
+            existingDrv.email = userEmail || existingDrv.email || '';
             if (userPhone) existingDrv.phone = userPhone;
-            await db.collection('drivers').doc(String(existingDrv.id || user.uid)).set(existingDrv, { merge: true });
+            if (isMasterEmail) {
+                existingDrv.role = 'admin';
+                existingDrv.companyId = 'company_main';
+            }
+            await withTimeout(db.collection('drivers').doc(String(existingDrv.id || user.uid)).set(existingDrv, { merge: true }), 6000).catch(() => {});
 
-            if (existingDrv.name === 'كرم عجاج' || existingDrv.role === 'admin' || existingDrv.role === 'مدير نظام' || existingDrv.role === 'مدير مساعد') {
+            if (isMasterEmail || existingDrv.name === 'كرم عجاج' || existingDrv.role === 'admin' || existingDrv.role === 'مدير نظام' || existingDrv.role === 'مدير مساعد') {
                 currentUserRole = 'admin';
             } else if (existingDrv.role === 'مشرف') {
                 currentUserRole = 'supervisor';
@@ -945,48 +976,66 @@ async function finishOAuthLogin(user, role) {
             }
         }
 
-        localStorage.setItem('current_user_role', currentUserRole);
-        localStorage.setItem('logged_in_driver_name', loggedInDriverName);
-        viewingProfileName = null;
-
-        document.getElementById('lock-screen').style.display = 'none';
-        document.getElementById('user-role-badge').innerText = `حساب: ${loggedInDriverName} (${currentUserRole})`;
-
-        setupNavigation();
-        if (currentUserRole === 'admin') setAdminUIMode();
-        else if (currentUserRole === 'supervisor') setSupervisorUIMode();
-        else setDriverUIMode();
-
-        await preloadCoreCollections();
-        render();
-        initRealtimeListeners();
-        alert('تمت مزامنة بيانات الحساب والبروفايل بنجاح سحابياً وموثقاً! 📱🌐🔐');
+        finishSuccessfulLogin();
     } catch (err) {
         alert('خطأ أثناء مزامنة بيانات الحساب: ' + err.message);
+    } finally {
+        setGoogleBtnState(false);
     }
 }
 
 window.onNativeGoogleSignInSuccess = function(idToken) {
     try {
-        const credential = firebase.auth.GoogleAuthProvider.credential(idToken);
+        const cleanToken = String(idToken || '').trim();
+        if (!cleanToken) {
+            setGoogleBtnState(false);
+            alert('لم يتم استلام رمز المصادقة من حساب جوجل.');
+            return;
+        }
+        setGoogleBtnState(true, '⏳ جاري التحقق من حساب جوجل...');
+        const credential = firebase.auth.GoogleAuthProvider.credential(cleanToken);
         auth.signInWithCredential(credential)
             .then((result) => {
                 if (result && result.user) {
                     finishOAuthLogin(result.user, 'driver');
+                } else {
+                    setGoogleBtnState(false);
                 }
             })
             .catch((error) => {
+                setGoogleBtnState(false);
                 alert("فشل التحقق السحابي من حساب جوجل: " + error.message);
             });
     } catch (err) {
+        setGoogleBtnState(false);
         alert("خطأ في معالجة بيانات الدخول: " + err.message);
     }
 };
 window.handleGoogleIdToken = window.onNativeGoogleSignInSuccess;
 
+window.onNativeGoogleSignInError = function(errMsg) {
+    setGoogleBtnState(false);
+    if (errMsg && !String(errMsg).includes('12501')) {
+        alert('تعذر إكمال تسجيل الدخول بجوجل: ' + errMsg);
+    }
+};
+
 function signInWithGoogle() {
+    setGoogleBtnState(true, '⏳ جاري فتح حسابات جوجل...');
+
     if (window.AndroidBridge && typeof window.AndroidBridge.launchNativeGoogleSignIn === 'function') {
-        window.AndroidBridge.launchNativeGoogleSignIn();
+        try {
+            window.AndroidBridge.launchNativeGoogleSignIn();
+            setTimeout(() => {
+                const lockEl = document.getElementById('lock-screen');
+                if (lockEl && lockEl.style.display !== 'none') {
+                    setGoogleBtnState(false);
+                }
+            }, 15000);
+        } catch (e) {
+            setGoogleBtnState(false);
+            alert('تعذر تشغيل جوجل من التطبيق: ' + e.message);
+        }
         return;
     }
 
@@ -996,12 +1045,27 @@ function signInWithGoogle() {
         .then((result) => {
             if (result && result.user) {
                 finishOAuthLogin(result.user, 'driver');
+            } else {
+                setGoogleBtnState(false);
             }
         })
         .catch((error) => {
+            if (error.code === 'auth/popup-blocked' || error.code === 'auth/operation-not-supported-in-this-environment') {
+                auth.signInWithRedirect(provider);
+                return;
+            }
+            setGoogleBtnState(false);
             alert("فشل تسجيل الدخول بجوجل: " + error.message);
         });
 }
+
+auth.getRedirectResult()
+    .then((result) => {
+        if (result && result.user) {
+            finishOAuthLogin(result.user, 'driver');
+        }
+    })
+    .catch(() => {});
 
 function promptPhoneSignIn() {
     let rawPhone = prompt("أدخل رقم هاتفك المحمول متبوعاً برمز الدولة (مثال: +201114099799):");
@@ -1096,13 +1160,8 @@ const driverTitlesList = [
     "واجهة الشركة", "مدرب الجدد", "المستشار الفني", "سائق العام الذهبي", "أسطورة الطريق"
 ];
 
-// ============================================================================
-// 3. تقليل استهلاك القراءات (Lazy Loading + 3 مستمعين لحظيين فقط بدل 12)
-// ============================================================================
 let isListenersInitialized = false;
 let _renderTimer = null;
-const collectionLoadedFlags = {};
-
 function scheduleSmartRender() {
     if (_renderTimer) return;
     _renderTimer = setTimeout(() => {
@@ -1112,57 +1171,26 @@ function scheduleSmartRender() {
     }, 300);
 }
 
-async function fetchCollectionOnDemand(colName, force = false) {
-    if (!force && collectionLoadedFlags[colName]) return appData[colName] || [];
-    try {
-        const snapshot = await db.collection(colName)
-            .where('companyId', '==', currentCompanyId)
-            .limit(80)
-            .get();
-        const docs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        docs.sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
-        appData[colName] = docs;
-        collectionLoadedFlags[colName] = true;
-        return docs;
-    } catch (err) {
-        console.warn(`تعذر جلب ${colName}:`, err.message);
-        return appData[colName] || [];
-    }
-}
-
-async function preloadCoreCollections() {
-    await Promise.all([
-        fetchCollectionOnDemand('drivers', true),
-        fetchCollectionOnDemand('trucks', true),
-        fetchCollectionOnDemand('deferredInvoices', true)
-    ]);
-    checkFleetMaintenanceAlerts();
-}
-
 let activeListeners = {};
 function initRealtimeListeners() {
     if (isListenersInitialized) return;
     isListenersInitialized = true;
 
-    // المستمعون اللحظيون فقط للبيانات الحيوية الفورية (الشحنات والمحادثات)
-    const realtimeCollections = ['shipments', 'chat'];
-
-    realtimeCollections.forEach(colName => {
-        let queryRef = db.collection(colName).where('companyId', '==', currentCompanyId).limit(80);
+    const allCollections = ['shipments', 'drivers', 'chat', 'deferredInvoices', 'consolidatedInvoices', 'trucks', 'expenses', 'treasury', 'docs', 'posts', 'communityPosts', 'customers'];
+    
+    allCollections.forEach(colName => {
+        let queryRef = db.collection(colName).where('companyId', '==', currentCompanyId).limit(50);
         if (activeListeners[colName]) activeListeners[colName]();
 
         activeListeners[colName] = queryRef.onSnapshot(snapshot => {
-            const items = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-            if (colName === 'shipments') {
-                items.sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
-            } else {
-                items.sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
-            }
-            appData[colName] = items;
+            appData[colName] = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
             scheduleSmartRender();
             if (colName === 'chat') {
                 renderChatMessages();
                 updateGlobalChatNotificationBadge();
+            }
+            if (colName === 'trucks') {
+                checkFleetMaintenanceAlerts();
             }
         }, error => console.error(`خطأ في مزامنة ${colName}:`, error));
     });
@@ -1177,9 +1205,7 @@ function initRealtimeListeners() {
     }
 }
 
-// ============================================================================
-// 4. تنبيهات الصيانة الاستباقية وتراخيص المركبات (#license-alert)
-// ============================================================================
+// تنبيهات الصيانة الاستباقية وتراخيص المركبات (#license-alert)
 function checkFleetMaintenanceAlerts() {
     const alertBanner = document.getElementById('license-alert');
     if (!alertBanner) return;
@@ -1225,14 +1251,10 @@ function checkFleetMaintenanceAlerts() {
     }
 }
 
-// ============================================================================
-// 5. ميزة «العودة بحمولة» الذكية (Smart Backhaul)
-// ============================================================================
-async function triggerSmartBackhaulCheck(shipment) {
+// ميزة «العودة بحمولة» الذكية (Smart Backhaul)
+function triggerSmartBackhaulCheck(shipment) {
     if (!shipment || !shipment.address) return;
-    await fetchCollectionOnDemand('posts', false);
 
-    // استخراج كلمات مفتاحية من عنوان الوجهة (تجاهل الكلمات القصيرة)
     const destKeywords = String(shipment.address)
         .split(/[\s،,-]+/)
         .map(w => w.trim())
@@ -1286,9 +1308,7 @@ async function claimBackhaulShipment(shipmentId) {
     alert(`تم تعيين حمولة العودة (#${shipmentId}) لحسابك بنجاح! 🚛🚀`);
 }
 
-// ============================================================================
-// 6. حاسبة المسافة والتسعير الذكي (Leaflet + OSRM Routing)
-// ============================================================================
+// حاسبة المسافة والتسعير الذكي (OSRM)
 function injectSmartPricingCalculator() {
     const shipForm = document.getElementById('shipment-form');
     if (!shipForm || document.getElementById('osrm-smart-calc-box')) return;
@@ -1306,8 +1326,8 @@ function injectSmartPricingCalculator() {
             <input type="text" id="calc-dest-input" placeholder="وجهة التسليم (مثال: الجيزة / الإسكندرية)" style="margin-bottom:4px; font-size:10px;">
         </div>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:6px;">
-            <input type="number" id="calc-fuel-rate" value="2.5" step="0.1" placeholder="تكلفة الوقود/كم (ج.م)" title="تكلفة الوقود لكل كيلومتر" style="margin-bottom:0; font-size:10px;">
-            <input type="number" id="calc-km-fare" value="12" step="0.5" placeholder="سعر الكيلومتر (ج.م)" title="سعر الكيلومتر المقترح" style="margin-bottom:0; font-size:10px;">
+            <input type="number" id="calc-fuel-rate" value="2.5" step="0.1" placeholder="تكلفة الوقود/كم (ج.م)" style="margin-bottom:0; font-size:10px;">
+            <input type="number" id="calc-km-fare" value="12" step="0.5" placeholder="سعر الكيلومتر (ج.م)" style="margin-bottom:0; font-size:10px;">
         </div>
         <button type="button" class="btn-main btn-sm" style="width:100%; margin:0;" onclick="calculateSmartOSRMPricing()">📐 احسب المسافة والتسعير واملأ الحقول</button>
         <div id="osrm-calc-result" style="font-size:10px; margin-top:6px; color:var(--success); font-weight:bold;"></div>
@@ -1390,9 +1410,7 @@ async function calculateSmartOSRMPricing() {
     }
 }
 
-// ============================================================================
-// 7. نموذج «إيصال حراري 88mm» للطباعة المحمولة (Full-HD 384px + QR)
-// ============================================================================
+// إيصال حراري 88mm للطباعة المحمولة (Full-HD 384px + QR)
 function injectThermal88mmButton() {
     const reportsTab = document.getElementById('reports-tab');
     if (!reportsTab || document.getElementById('btn-export-thermal-88mm')) return;
@@ -1472,12 +1490,8 @@ async function exportThermalReceipt88mm(shipmentId) {
     await saveNativeOrWebFile(canvasRender.toDataURL('image/png'), `thermal-88mm-${s.id}.png`, 'image/png');
 }
 
-// ============================================================================
-// باقي دوال الإدارة والاشتراكات والبروفايل والفواتير والمزامنة
-// ============================================================================
-async function renderMemberSubscriptionsList() {
-    if (!isVerifiedMasterAdmin()) return;
-    await fetchCollectionOnDemand('drivers', true);
+function renderMemberSubscriptionsList() {
+    if (loggedInDriverName !== 'كرم عجاج') return;
     const query = (document.getElementById('member-sub-search')?.value || '').toLowerCase();
     const container = document.getElementById('members-subscriptions-container');
     if (!container) return;
@@ -1528,7 +1542,7 @@ function renderCompanyAdminSubscriptionView() {
     const infoBox = document.getElementById('company-sub-info-box');
     if (!card || !infoBox) return;
 
-    if (!isVerifiedMasterAdmin()) {
+    if (loggedInDriverName !== 'كرم عجاج') {
         card.style.display = 'block';
         let currentDrv = getCurrentDriver();
         let plan = currentDrv.subPlan || 'monthly';
@@ -1549,8 +1563,8 @@ function renderCompanyAdminSubscriptionView() {
 }
 
 function updateMemberSub(driverId) {
-    if (!isVerifiedMasterAdmin()) {
-        alert('عذراً، التحكم في الاشتراكات مخصص للماستر أدمن الأساسي فقط.');
+    if (loggedInDriverName !== 'كرم عجاج') {
+        alert('عذراً، التحكم في الاشتراكات مخصص للماستر أدمن الأساسي (كرم عجاج) فقط.');
         return;
     }
     let driver = (appData.drivers || []).find(d => String(d.id) === String(driverId));
@@ -1579,11 +1593,10 @@ async function verifyAndUpdateUserRole(driverName) {
         const snapshot = await db.collection('drivers').where('companyId', '==', currentCompanyId).limit(50).get();
         let matchedUser = null;
         snapshot.forEach(doc => {
-            if (doc.data().name === driverName) matchedUser = { id: doc.id, ...doc.data() };
+            if (doc.data().name === driverName) matchedUser = doc.data();
         });
 
         if (matchedUser) {
-            verifiedUserProfile = matchedUser;
             let freshRole = matchedUser.role || 'سائق';
             if (matchedUser.name === 'كرم عجاج' || freshRole === 'admin' || freshRole === 'مدير نظام' || freshRole === 'مدير مساعد') {
                 currentUserRole = 'admin';
@@ -1594,7 +1607,7 @@ async function verifyAndUpdateUserRole(driverName) {
             }
             localStorage.setItem('current_user_role', currentUserRole);
             const userRoleBadge = document.getElementById('user-role-badge');
-            if (userRoleBadge) userRoleBadge.innerText = `حساب: ${loggedInDriverName} (${currentUserRole})`;
+            if(userRoleBadge) userRoleBadge.innerText = `حساب: ${loggedInDriverName} (${currentUserRole})`;
             setupNavigation();
             if (currentUserRole === 'admin') setAdminUIMode();
             else if (currentUserRole === 'supervisor') setSupervisorUIMode();
@@ -1615,13 +1628,12 @@ auth.onAuthStateChanged(async user => {
         currentUserRole = savedRole;
         loggedInDriverName = savedName;
         currentCompanyId = localStorage.getItem('current_company_id') || 'company_main';
-
+        
         await verifyAndUpdateUserRole(loggedInDriverName);
         setupNavigation();
         if (currentUserRole === 'admin') setAdminUIMode();
         else if (currentUserRole === 'supervisor') setSupervisorUIMode();
         else setDriverUIMode();
-        await preloadCoreCollections();
         render();
         initRealtimeListeners();
     } else {
@@ -1644,15 +1656,14 @@ window.addEventListener('DOMContentLoaded', async () => {
         loggedInDriverName = savedName;
         currentCompanyId = localStorage.getItem('current_company_id') || 'company_main';
         document.getElementById('lock-screen').style.display = 'none';
-
+        
         await verifyAndUpdateUserRole(loggedInDriverName);
         const userRoleBadge = document.getElementById('user-role-badge');
-        if (userRoleBadge) userRoleBadge.innerText = `حساب: ${loggedInDriverName} (${currentUserRole})`;
+        if(userRoleBadge) userRoleBadge.innerText = `حساب: ${loggedInDriverName} (${currentUserRole})`;
         setupNavigation();
         if (currentUserRole === 'admin') setAdminUIMode();
         else if (currentUserRole === 'supervisor') setSupervisorUIMode();
         else setDriverUIMode();
-        await preloadCoreCollections();
         render();
         initRealtimeListeners();
     }
@@ -1661,7 +1672,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 
 function updateRSSTickerText() {
     const txt = document.getElementById('rss-ticker-input').value.trim();
-    if (!txt) { alert('الرجاء كتابة نص الشريط الإخباري الجديد!'); return; }
+    if(!txt) { alert('الرجاء كتابة نص الشريط الإخباري الجديد!'); return; }
     appData.newsText = txt;
     db.collection('systemSettings').doc('config').set({ newsText: txt }, { merge: true });
     renderRSSTicker();
@@ -1669,10 +1680,13 @@ function updateRSSTickerText() {
     alert('تم تحديث شريط الأخبار والإعلانات سحابياً بنجاح! 📻🚀');
 }
 
-// استبدال <marquee> القديم بحركة CSS حديثة 60fps تلقائياً
 function renderRSSTicker() {
     const tickerBox = document.querySelector('.news-ticker');
-    if (!tickerBox) return;
+    if (!tickerBox) {
+        const marquee = document.getElementById('news-ticker-marquee');
+        if (marquee) marquee.innerText = appData.newsText;
+        return;
+    }
 
     if (!document.getElementById('na2la-smooth-ticker-style')) {
         const st = document.createElement('style');
@@ -1703,13 +1717,13 @@ function updateGlobalChatNotificationBadge() {
     let messages = appData.chat || [];
     let unreadCount = messages.filter(m => m.sender !== loggedInDriverName && !m.sender.includes(loggedInDriverName)).length;
     const badgeEl = document.getElementById('global-chat-notif-badge');
-    if (badgeEl) {
+    if(badgeEl) {
         badgeEl.innerText = unreadCount;
         badgeEl.style.display = unreadCount > 0 ? 'inline-block' : 'none';
     }
 }
 
-async function finishSuccessfulLogin() {
+function finishSuccessfulLogin() {
     if (loggedInDriverName === 'كرم عجاج') currentUserRole = 'admin';
     localStorage.setItem('current_user_role', currentUserRole);
     localStorage.setItem('logged_in_driver_name', loggedInDriverName);
@@ -1717,16 +1731,14 @@ async function finishSuccessfulLogin() {
     viewingProfileName = null;
     document.getElementById('lock-screen').style.display = 'none';
     document.getElementById('user-role-badge').innerText = `حساب: ${loggedInDriverName} (${currentUserRole})`;
-
+    
     setupNavigation();
     if (currentUserRole === 'admin') setAdminUIMode();
     else if (currentUserRole === 'supervisor') setSupervisorUIMode();
     else setDriverUIMode();
-
-    await preloadCoreCollections();
+    
     render();
     initRealtimeListeners();
-    notifyNa2laBotSync();
     alert('تم الاتصال بالسحابة الموثقة والتحقق من الحساب بنجاح 🚀👆🔐');
 }
 
@@ -1735,7 +1747,8 @@ function setupNavigation() {
     const headerCompaniesBtn = document.getElementById('header-companies-btn');
     const bottomBiometricBtn = document.getElementById('bottom-biometric-btn');
 
-    const isMasterAdmin = isVerifiedMasterAdmin();
+    const currentDriverName = String(loggedInDriverName || localStorage.getItem('logged_in_driver_name') || '').trim();
+    const isMasterAdmin = (currentDriverName === 'كرم عجاج');
 
     if (headerCompaniesBtn) headerCompaniesBtn.style.display = isMasterAdmin ? 'inline-block' : 'none';
     if (bottomBiometricBtn) bottomBiometricBtn.style.display = isMasterAdmin ? 'flex' : 'none';
@@ -1789,30 +1802,21 @@ function setupNavigation() {
     }
 }
 
-async function changeAdminPinPrompt() {
-    let adminDrv = (appData.drivers || []).find(d => d.name === loggedInDriverName);
+function changeAdminPinPrompt() {
     const currentPass = prompt('أدخل كلمة السر (رمز PIN) الحالية للتأكيد:');
-    if (!currentPass) return;
-
-    const isPinValid = adminDrv ? (String(adminDrv.pin) === currentPass.trim()) : (currentUserRole === 'admin');
-    if (!isPinValid) {
+    if (currentPass === storedPin || currentUserRole === 'admin' || currentUserRole === 'supervisor') {
+        const newPass = prompt('أدخل كلمة السر الجديدة (رمز PIN):');
+        if (newPass && newPass.trim() !== '') {
+            storedPin = newPass;
+            let adminDrv = (appData.drivers || []).find(d => d.name === loggedInDriverName);
+            if (adminDrv) { 
+                adminDrv.pin = newPass; 
+                db.collection('drivers').doc(String(adminDrv.id)).set(adminDrv, { merge: true });
+            }
+            alert('تم تغيير كلمة السر بنجاح!');
+        }
+    } else {
         alert('كلمة السر الحالية غير صحيحة!');
-        return;
-    }
-
-    const newPass = prompt('أدخل كلمة السر الجديدة (رمز PIN لا يقل عن 6 أحرف/أرقام):');
-    if (newPass && newPass.trim().length >= 6) {
-        const cleanNewPin = newPass.trim();
-        if (adminDrv) {
-            adminDrv.pin = cleanNewPin;
-            await db.collection('drivers').doc(String(adminDrv.id)).set({ pin: cleanNewPin }, { merge: true });
-        }
-        if (auth.currentUser && auth.currentUser.updatePassword) {
-            await auth.currentUser.updatePassword(cleanNewPin + '_Na2laSecure2026!').catch(() => {});
-        }
-        alert('تم تغيير كلمة السر ومزامنتها سحابياً بنجاح! 🔐');
-    } else if (newPass !== null) {
-        alert('يرجى إدخال رمز PIN مكون من 6 أرقام أو أحرف على الأقل لضمان الأمان.');
     }
 }
 
@@ -1820,11 +1824,11 @@ function changeUserPinByAdmin(id) {
     if (currentUserRole !== 'admin' && currentUserRole !== 'supervisor') return;
     const targetUser = (appData.drivers || []).find(d => String(d.id) === String(id));
     if (!targetUser) return;
-
+    
     const newPin = prompt(`أدخل رمز الدخول (PIN) الجديد للحساب (${targetUser.name}):`);
     if (newPin && newPin.trim() !== '') {
-        targetUser.pin = newPin.trim();
-        db.collection('drivers').doc(String(targetUser.id)).set({ pin: targetUser.pin }, { merge: true });
+        targetUser.pin = newPin;
+        db.collection('drivers').doc(String(targetUser.id)).set(targetUser, { merge: true });
         alert(`تم تحديث كلمة المرور للحساب (${targetUser.name}) بنجاح! 🔐`);
     }
 }
@@ -1833,31 +1837,23 @@ function openVisitorBooking() { document.getElementById('visitor-booking-contain
 function closeVisitorBooking() { document.getElementById('visitor-booking-container').style.display = 'none'; }
 function openDriverRegister() { document.getElementById('driver-register-container').style.display = 'flex'; }
 function closeDriverRegister() { document.getElementById('driver-register-container').style.display = 'none'; }
-function openAddDeferredModal() {
+function openAddDeferredModal() { 
     if (currentUserRole !== 'admin') return;
-    document.getElementById('addDeferredModal').style.display = 'flex';
+    document.getElementById('addDeferredModal').style.display = 'flex'; 
 }
-async function openModal(modalId) {
-    document.getElementById(modalId).style.display = 'flex';
-    if (modalId === 'driversCommunityModal') {
-        await fetchCollectionOnDemand('communityPosts', true);
-        renderCommunityPosts();
-    }
+function openModal(modalId) { 
+    document.getElementById(modalId).style.display = 'flex'; 
+    if(modalId === 'driversCommunityModal') renderCommunityPosts();
 }
 function closeModal(modalId) { document.getElementById(modalId).style.display = 'none'; }
 
-async function openStatDetailModal(type) {
+function openStatDetailModal(type) {
     const modal = document.getElementById('statDetailModal');
     const titleEl = document.getElementById('stat-modal-title');
     const bodyEl = document.getElementById('stat-modal-body');
     modal.style.display = 'flex';
-    bodyEl.innerHTML = '<p style="text-align:center; opacity:0.7;">⏳ جاري تحميل التفاصيل...</p>';
-
-    if (type === 'net_profit') await fetchCollectionOnDemand('expenses', false);
-    if (type === 'cash') await fetchCollectionOnDemand('treasury', false);
-    if (type === 'debts') await fetchCollectionOnDemand('deferredInvoices', false);
-
     bodyEl.innerHTML = '';
+
     let shipments = appData.shipments || [];
     let treasury = appData.treasury || [];
     let expenses = appData.expenses || [];
@@ -1911,7 +1907,7 @@ async function openStatDetailModal(type) {
         let html = `<p style="margin-bottom:8px; font-weight:bold;">إجمالي الديون والآجل المستحق: <span style="color:var(--danger);">${totalDef} ج.م</span></p>`;
         html += `<div class="table-responsive"><table><thead><tr><th>رقم الفاتورة / العميل</th><th>الهاتف</th><th>المبلغ المستحق</th><th>الحالة</th></tr></thead><tbody>`;
         deferredInvoices.forEach(inv => {
-            if (inv.status !== 'paid') {
+            if(inv.status !== 'paid') {
                 html += `<tr><td>${escapeHTML(inv.invoiceId)} - ${escapeHTML(inv.clientName)}</td><td>${escapeHTML(inv.clientPhone || '-')}</td><td style="color:var(--danger); font-weight:bold;">${escapeHTML(inv.remainingAmount)} ج.م</td><td><span class="badge bg-pending">${escapeHTML(inv.status)}</span></td></tr>`;
             }
         });
@@ -1920,20 +1916,18 @@ async function openStatDetailModal(type) {
     }
 }
 
-function lockSystem() {
-    currentUserRole = '';
-    verifiedUserProfile = null;
+function lockSystem() { 
+    currentUserRole = ''; 
     localStorage.removeItem('current_user_role');
     localStorage.removeItem('logged_in_driver_name');
     localStorage.removeItem('current_company_id');
     localStorage.removeItem('na2la_active_session');
     viewingProfileName = null;
     auth.signOut();
-    document.getElementById('lock-screen').style.display = 'flex';
-    document.getElementById('login-identifier').value = '';
-    document.getElementById('login-pin-input').value = '';
+    document.getElementById('lock-screen').style.display = 'flex'; 
+    document.getElementById('login-identifier').value = ''; 
+    document.getElementById('login-pin-input').value = ''; 
     injectOneTapBiometricLoginButton();
-    notifyNa2laBotSync();
 }
 
 function setAdminUIMode() {
@@ -2000,9 +1994,9 @@ function initMap() {
     targetList.forEach(s => {
         if (s.gps) {
             const coords = s.gps.split(',');
-            if (coords.length === 2) {
+            if(coords.length === 2) {
                 L.marker([parseFloat(coords[0]), parseFloat(coords[1])]).addTo(leafletMap)
-                    .bindPopup(`<b>${escapeHTML(s.name)}</b><br>${escapeHTML(s.item)} (${escapeHTML(s.status)})`);
+                 .bindPopup(`<b>${escapeHTML(s.name)}</b><br>${escapeHTML(s.item)} (${escapeHTML(s.status)})`);
             }
         }
     });
@@ -2044,7 +2038,7 @@ async function captureGPS() {
             lastTimestamp = now;
             currentGPS = `${lat},${lng}`;
             document.getElementById('gps-status').innerText = 'تم التحديد بدقة وثبات ✅';
-        }, () => {
+        }, (err) => { 
             document.getElementById('gps-status').innerText = 'فشل التحديد ❌';
         }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
     }
@@ -2064,7 +2058,7 @@ async function captureVisitorGPS() {
         navigator.geolocation.getCurrentPosition(pos => {
             visitorGPS = `${pos.coords.latitude},${pos.coords.longitude}`;
             document.getElementById('vis-gps-status').innerText = 'تم تحديد موقعك بدقة وثبات ✅';
-        }, () => {
+        }, () => { 
             document.getElementById('vis-gps-status').innerText = 'فشل التحديد ❌';
         }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
     }
@@ -2093,87 +2087,46 @@ if (canvas) {
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
     canvas.addEventListener('mousedown', startDrawing); canvas.addEventListener('mousemove', draw); canvas.addEventListener('mouseup', stopDrawing);
-    canvas.addEventListener('touchstart', (e) => { startDrawing(e.touches[0]); e.preventDefault(); }, { passive: false });
-    canvas.addEventListener('touchmove', (e) => { draw(e.touches[0]); e.preventDefault(); }, { passive: false });
+    canvas.addEventListener('touchstart', (e) => { startDrawing(e.touches[0]); e.preventDefault(); }, {passive: false});
+    canvas.addEventListener('touchmove', (e) => { draw(e.touches[0]); e.preventDefault(); }, {passive: false});
     canvas.addEventListener('touchend', stopDrawing);
 }
-function startDrawing(e) { isDrawing = true; if (!ctx) return; ctx.beginPath(); const rect = canvas.getBoundingClientRect(); ctx.moveTo(e.clientX - rect.left, e.clientY - rect.top); }
+function startDrawing(e) { isDrawing = true; if(!ctx) return; ctx.beginPath(); const rect = canvas.getBoundingClientRect(); ctx.moveTo(e.clientX - rect.left, e.clientY - rect.top); }
 function draw(e) { if (!isDrawing || !ctx) return; const rect = canvas.getBoundingClientRect(); ctx.lineTo(e.clientX - rect.left, e.clientY - rect.top); ctx.stroke(); }
 function stopDrawing() { isDrawing = false; }
-function clearSignature() { if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height); }
+function clearSignature() { if(ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height); }
 
-async function switchTab(tabId, btn) {
-    if (tabId === 'biometric-tab' && !isVerifiedMasterAdmin()) return;
-    if (tabId === 'companies-tab' && !isVerifiedMasterAdmin()) return;
+function switchTab(tabId, btn) {
+    if (tabId === 'biometric-tab' && loggedInDriverName !== 'كرم عجاج') return;
+    if (tabId === 'companies-tab' && loggedInDriverName !== 'كرم عجاج') return;
     if ((tabId === 'consolidated-invoices-tab' || tabId === 'deferred-invoices-tab') && currentUserRole !== 'admin') return;
 
     document.querySelectorAll('.app-section').forEach(s => s.classList.remove('active'));
     document.querySelectorAll('.sidebar-nav-list button').forEach(b => b.classList.remove('active'));
     document.querySelectorAll('.bottom-nav-btn').forEach(b => b.classList.remove('active'));
-
+    
     const targetSection = document.getElementById(tabId);
     if (targetSection) targetSection.classList.add('active');
-    if (btn) btn.classList.add('active');
+    if(btn) btn.classList.add('active');
 
-    // التحميل عند الطلب (Lazy Loading) للأقسام غير اللحظية
-    if (tabId === 'map-tab') setTimeout(initMap, 200);
-    if (tabId === 'biometric-tab') renderBiometricManagementTable();
-    if (tabId === 'reports-tab') {
+    if(tabId === 'map-tab') setTimeout(initMap, 200);
+    if(tabId === 'biometric-tab') renderBiometricManagementTable();
+    if(tabId === 'reports-tab') {
         injectThermal88mmButton();
         updateInvoiceDropdown();
         renderMemberSubscriptionsList();
         renderAdminPendingCashRequests();
         renderCompanyAdminSubscriptionView();
     }
-    if (tabId === 'companies-tab') renderCompaniesManagementTable();
-    if (tabId === 'consolidated-invoices-tab') {
-        await fetchCollectionOnDemand('consolidatedInvoices', false);
-        renderConsolidatedInvoicesSection();
-    }
-    if (tabId === 'deferred-invoices-tab') {
-        await fetchCollectionOnDemand('deferredInvoices', false);
-        loadDeferredInvoicesTable();
-    }
-    if (tabId === 'crud-tab' && (currentUserRole === 'admin' || currentUserRole === 'supervisor')) {
-        await fetchCollectionOnDemand('drivers', false);
-        renderCRUDTable();
-    }
-    if (tabId === 'drivers-monitor-tab') {
-        await fetchCollectionOnDemand('drivers', false);
-        renderDriversMonitor();
-    }
-    if (tabId === 'account-tab') {
-        await fetchCollectionOnDemand('drivers', false);
-        renderMyAccount();
-    }
-    if (tabId === 'public-feed-tab') {
-        await fetchCollectionOnDemand('posts', false);
-        renderPublicPosts();
-    }
-    if (tabId === 'drivers-tab') {
-        await fetchCollectionOnDemand('drivers', false);
-        renderDriversListTable();
-    }
-    if (tabId === 'chat-tab') {
-        await fetchCollectionOnDemand('drivers', false);
-        renderChatAccountsList();
-    }
-    if (tabId === 'treasury-tab') {
-        await fetchCollectionOnDemand('treasury', false);
-        renderTreasuryList();
-    }
-    if (tabId === 'fleet-tab') {
-        await Promise.all([fetchCollectionOnDemand('trucks', false), fetchCollectionOnDemand('docs', false)]);
-        renderTrucksList();
-        renderDocsList();
-    }
-    if (tabId === 'expenses-tab') {
-        await fetchCollectionOnDemand('expenses', false);
-        renderExpensesList();
-    }
-    if (tabId === 'customers-tab') {
-        renderCustomersList();
-    }
+    if(tabId === 'companies-tab') renderCompaniesManagementTable();
+    if(tabId === 'consolidated-invoices-tab') renderConsolidatedInvoicesSection();
+    if(tabId === 'deferred-invoices-tab') loadDeferredInvoicesTable();
+    if(tabId === 'crud-tab' && (currentUserRole === 'admin' || currentUserRole === 'supervisor')) renderCRUDTable();
+    if(tabId === 'drivers-monitor-tab') renderDriversMonitor();
+    if(tabId === 'account-tab') renderMyAccount();
+    if(tabId === 'public-feed-tab') renderPublicPosts();
+    if(tabId === 'drivers-tab') renderDriversListTable();
+    if(tabId === 'chat-tab') renderChatAccountsList();
     window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -2187,127 +2140,34 @@ function handleDocImage(input) {
     if (input.files[0]) compressImage(input.files[0], 1200, 1000, 0.9, url => { input.dataset.compressedSrc = url; });
 }
 
-function renderTreasuryList() {
-    const tbody = document.getElementById('treasury-list');
-    if (!tbody) return;
-    tbody.innerHTML = '';
-    (appData.treasury || []).forEach(t => {
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-            <td>${t.type === 'in' ? '<span style="color:var(--success); font-weight:bold;">إيداع (+)</span>' : '<span style="color:var(--danger); font-weight:bold;">سحب (-)</span>'}</td>
-            <td>${Number(t.amount || 0).toLocaleString()} ج.م</td>
-            <td>${escapeHTML(t.desc || '-')}</td>
-            <td>${escapeHTML(t.date || '-')}</td>
-            <td><button type="button" class="btn-warning btn-sm" onclick="editTreasury('${escapeHTML(t.id)}')">✏️</button> <button type="button" class="btn-danger btn-sm" onclick="deleteTreasury('${escapeHTML(t.id)}')">🗑️</button></td>
-        `;
-        tbody.appendChild(tr);
-    });
-}
-
 function editTreasury(id) {
     let t = (appData.treasury || []).find(item => String(item.id) === String(id));
-    if (!t) return;
+    if(!t) return;
     let newDesc = prompt('تعديل بيان الخزينة:', t.desc);
     let newAmount = prompt('تعديل المبلغ:', t.amount);
-    if (newDesc !== null && newAmount !== null && !isNaN(newAmount)) {
+    if(newDesc !== null && newAmount !== null && !isNaN(newAmount)) {
         t.desc = newDesc; t.amount = Number(newAmount);
-        db.collection('treasury').doc(String(t.id)).set(t, { merge: true }).then(() => {
-            renderTreasuryList();
-            render();
-        });
+        db.collection('treasury').doc(String(t.id)).set(t, { merge: true });
     }
 }
 
 function deleteTreasury(id) {
-    if (confirm('هل أنت متأكد من حذف هذه الحركة النقدية؟')) {
-        db.collection('treasury').doc(String(id)).delete().then(() => {
-            appData.treasury = (appData.treasury || []).filter(t => String(t.id) !== String(id));
-            renderTreasuryList();
-            render();
-        });
-    }
-}
-
-function renderTrucksList() {
-    const tbody = document.getElementById('trucks-list');
-    if (!tbody) return;
-    tbody.innerHTML = '';
-    (appData.trucks || []).forEach(t => {
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-            <td><strong>${escapeHTML(t.num || '-')}</strong></td>
-            <td>${escapeHTML(t.driver || '-')}</td>
-            <td>${Number(t.km || 0).toLocaleString()}</td>
-            <td>${Number(t.nextOil || 0).toLocaleString()}</td>
-            <td>${escapeHTML(t.expiry || '-')}</td>
-        `;
-        tbody.appendChild(tr);
-    });
-    checkFleetMaintenanceAlerts();
-}
-
-function renderExpensesList() {
-    const tbody = document.getElementById('expenses-list');
-    if (!tbody) return;
-    tbody.innerHTML = '';
-    (appData.expenses || []).forEach(e => {
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-            <td>${escapeHTML(e.title || '-')}</td>
-            <td style="color:var(--danger); font-weight:bold;">${Number(e.amount || 0).toLocaleString()} ج.م</td>
-            <td>${escapeHTML(e.date || '-')}</td>
-            <td><button type="button" class="btn-warning btn-sm" onclick="editExpense('${escapeHTML(e.id)}')">✏️</button> <button type="button" class="btn-danger btn-sm" onclick="deleteExpense('${escapeHTML(e.id)}')">🗑️</button></td>
-        `;
-        tbody.appendChild(tr);
-    });
-}
-
-function renderCustomersList() {
-    const tbody = document.getElementById('customers-list');
-    if (!tbody) return;
-    tbody.innerHTML = '';
-    const mapByClient = {};
-    (appData.shipments || []).forEach(s => {
-        const key = (s.phone || s.name || '').trim();
-        if (!key) return;
-        if (!mapByClient[key]) mapByClient[key] = { name: s.name || 'عميل', phone: s.phone || '', count: 0 };
-        mapByClient[key].count += 1;
-    });
-    Object.values(mapByClient).forEach(c => {
-        const waPhone = c.phone ? (c.phone.startsWith('0') ? '2' + c.phone : c.phone) : '';
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-            <td><strong>${escapeHTML(c.name)}</strong></td>
-            <td>${escapeHTML(c.phone || '-')}</td>
-            <td>${c.count}</td>
-            <td>${waPhone ? `<a href="https://wa.me/${escapeHTML(waPhone)}" target="_blank" class="btn-success btn-sm" style="text-decoration:none;">واتساب 💬</a>` : '-'}</td>
-        `;
-        tbody.appendChild(tr);
-    });
+    if(confirm('هل أنت متأكد من حذف هذه الحركة النقدية؟')) db.collection('treasury').doc(String(id)).delete();
 }
 
 function editExpense(id) {
     let e = (appData.expenses || []).find(item => String(item.id) === String(id));
-    if (!e) return;
+    if(!e) return;
     let newTitle = prompt('تعديل بيان المصروف:', e.title);
     let newAmount = prompt('تعديل المبلغ:', e.amount);
-    if (newTitle !== null && newAmount !== null && !isNaN(newAmount)) {
+    if(newTitle !== null && newAmount !== null && !isNaN(newAmount)) {
         e.title = newTitle; e.amount = Number(newAmount);
-        db.collection('expenses').doc(String(e.id)).set(e, { merge: true }).then(() => {
-            renderExpensesList();
-            render();
-        });
+        db.collection('expenses').doc(String(e.id)).set(e, { merge: true });
     }
 }
 
 function deleteExpense(id) {
-    if (confirm('هل أنت متأكد من حذف هذا المصروف؟')) {
-        db.collection('expenses').doc(String(id)).delete().then(() => {
-            appData.expenses = (appData.expenses || []).filter(e => String(e.id) !== String(id));
-            renderExpensesList();
-            render();
-        });
-    }
+    if(confirm('هل أنت متأكد من حذف هذا المصروف؟')) db.collection('expenses').doc(String(id)).delete();
 }
 
 function saveNewDeferredInvoice() {
@@ -2324,18 +2184,14 @@ function saveNewDeferredInvoice() {
     if (!invoiceId || !clientName || isNaN(totalAmount) || !dueDate) return;
 
     const newId = String(Date.now());
-    const newDoc = {
+    db.collection('deferredInvoices').doc(newId).set({
         id: newId, companyId: currentCompanyId, invoiceId, clientName, clientPhone,
         totalAmount, paidAmount, remainingAmount, dueDate,
         status: remainingAmount <= 0 ? 'paid' : 'pending',
         notes, issueDate: new Date().toISOString().split('T')[0]
-    };
-    db.collection('deferredInvoices').doc(newId).set(newDoc).then(() => {
-        appData.deferredInvoices = [newDoc, ...(appData.deferredInvoices || [])];
+    }).then(() => {
         document.getElementById('deferred-invoice-form').reset();
         closeModal('addDeferredModal');
-        loadDeferredInvoicesTable();
-        render();
         alert('تم حفظ الفاتورة الآجلة بنجاح! ⏳🚀');
     });
 }
@@ -2403,9 +2259,9 @@ function loadDeferredInvoicesTable() {
     });
 
     tableBody.innerHTML = html || `<tr><td colspan="6" style="text-align:center; opacity:0.7; padding:12px;">لا توجد فواتير آجلة مطابقة.</td></tr>`;
-    if (document.getElementById('totalDeferred')) document.getElementById('totalDeferred').innerText = totalDef.toLocaleString() + " ج.م";
-    if (document.getElementById('totalOverdue')) document.getElementById('totalOverdue').innerText = totalOvr.toLocaleString() + " ج.م";
-    if (document.getElementById('totalCollected')) document.getElementById('totalCollected').innerText = totalCol.toLocaleString() + " ج.م";
+    if(document.getElementById('totalDeferred')) document.getElementById('totalDeferred').innerText = totalDef.toLocaleString() + " ج.م";
+    if(document.getElementById('totalOverdue')) document.getElementById('totalOverdue').innerText = totalOvr.toLocaleString() + " ج.م";
+    if(document.getElementById('totalCollected')) document.getElementById('totalCollected').innerText = totalCol.toLocaleString() + " ج.م";
 }
 
 function populateDeferredPrintArea(inv) {
@@ -2472,27 +2328,20 @@ function recordDeferredPayment(id) {
         inv.paidAmount = Number(inv.paidAmount || 0) + Number(payAmount);
         inv.remainingAmount = Math.max(0, inv.totalAmount - inv.paidAmount);
         if (inv.remainingAmount === 0) inv.status = 'paid';
-        db.collection('deferredInvoices').doc(String(inv.id)).set(inv, { merge: true }).then(() => {
-            loadDeferredInvoicesTable();
-            render();
-        });
+        db.collection('deferredInvoices').doc(String(inv.id)).set(inv, { merge: true });
     }
 }
 
 function deleteDeferredInvoice(id) {
     if (currentUserRole === 'admin' && confirm('هل أنت متأكد من حذف هذه الفاتورة الآجلة؟')) {
-        db.collection('deferredInvoices').doc(String(id)).delete().then(() => {
-            appData.deferredInvoices = (appData.deferredInvoices || []).filter(i => String(i.id) !== String(id));
-            loadDeferredInvoicesTable();
-            render();
-        });
+        db.collection('deferredInvoices').doc(String(id)).delete();
     }
 }
 
 function renderConsolidatedInvoicesSection() {
     if (currentUserRole !== 'admin') return;
     const container = document.getElementById('con-shipments-checkboxes');
-    if (!container) return;
+    if(!container) return;
     container.innerHTML = '';
     (appData.shipments || []).forEach(s => {
         let div = document.createElement('div');
@@ -2508,26 +2357,23 @@ function saveConsolidatedInvoice() {
     const clientName = document.getElementById('con-client-name').value.trim();
     const notes = document.getElementById('con-notes').value.trim();
     const checkboxes = document.querySelectorAll('#con-shipments-checkboxes input[type="checkbox"]:checked');
-    if (!clientName || checkboxes.length === 0) return;
+    if(!clientName || checkboxes.length === 0) return;
 
     let selectedShipmentIds = [], totalAmount = 0;
     checkboxes.forEach(chk => {
         let sId = String(chk.value);
         selectedShipmentIds.push(sId);
         let found = (appData.shipments || []).find(s => String(s.id) === sId);
-        if (found) totalAmount += Number(found.price || 0);
+        if(found) totalAmount += Number(found.price || 0);
     });
 
     const newId = String(Date.now());
-    const newInv = {
+    db.collection('consolidatedInvoices').doc(newId).set({
         id: newId, invoiceNumber: newId, companyId: currentCompanyId,
         client: clientName, notes, shipmentIds: selectedShipmentIds,
         total: totalAmount, date: new Date().toLocaleDateString('ar-EG')
-    };
-    db.collection('consolidatedInvoices').doc(newId).set(newInv).then(() => {
-        appData.consolidatedInvoices = [newInv, ...(appData.consolidatedInvoices || [])];
+    }).then(() => {
         document.getElementById('consolidated-invoice-form').reset();
-        renderConsolidatedInvoicesTable();
         alert('تم إصدار الفاتورة المجمعة بنجاح! 📑🚀');
     });
 }
@@ -2535,7 +2381,7 @@ function saveConsolidatedInvoice() {
 function renderConsolidatedInvoicesTable() {
     if (currentUserRole !== 'admin') return;
     const tbody = document.getElementById('consolidated-invoices-list');
-    if (!tbody) return;
+    if(!tbody) return;
     tbody.innerHTML = '';
     (appData.consolidatedInvoices || []).forEach(inv => {
         let shortDisplay = String(inv.invoiceNumber || inv.id).slice(-6);
@@ -2566,10 +2412,7 @@ async function printConsolidatedInvoice(id) {
 
 function deleteConsolidatedInvoice(id) {
     if (currentUserRole === 'admin' && confirm('حذف الفاتورة المجمعة؟')) {
-        db.collection('consolidatedInvoices').doc(String(id)).delete().then(() => {
-            appData.consolidatedInvoices = (appData.consolidatedInvoices || []).filter(i => String(i.id) !== String(id));
-            renderConsolidatedInvoicesTable();
-        });
+        db.collection('consolidatedInvoices').doc(String(id)).delete();
     }
 }
 
@@ -2592,7 +2435,7 @@ function renderMyAccount() {
     document.getElementById('gplus-name-display').innerText = drv.name || 'بدون اسم';
     document.getElementById('gplus-badge-display').innerText = drv.title || 'سائق';
     document.getElementById('gplus-tagline-display').innerText = `الشركة: ${drv.companyName || 'الرئيسية'} | الهاتف: ${drv.phone || 'غير محدد'} | الرتبة: ${drv.role || 'سائق'}`;
-
+    
     const profileShipmentsContainer = document.getElementById('profile-user-shipments-container');
     if (profileShipmentsContainer) {
         profileShipmentsContainer.innerHTML = '';
@@ -2604,7 +2447,7 @@ function renderMyAccount() {
         document.getElementById('gplus-stat-shipments').innerText = userShipments.length;
         userShipments.forEach(s => {
             let div = document.createElement('div');
-            div.style.cssText = 'background: var(--bg); border: 1px solid var(--border-color); padding: 8px 10px; border-radius: 8px; font-size:10px; margin-bottom:6px;';
+            div.style.cssText = 'background: var(--bg); border: 1px solid var(--border-color); padding: 8px 10px; border-radius: 8px; font-size:10px;';
             div.innerHTML = `<strong>📦 #${escapeHTML(s.id)}</strong> - ${escapeHTML(s.name)} | ${escapeHTML(s.item)} | <span style="color:var(--success);">${escapeHTML(s.price)} ج.م</span>`;
             profileShipmentsContainer.appendChild(div);
         });
@@ -2616,11 +2459,11 @@ function renderMyAccount() {
     const backBtn = document.getElementById('gplus-back-to-myprofile-btn');
     const editSettingsCard = document.getElementById('my-profile-edit-settings-card');
     if (viewingProfileName && viewingProfileName !== loggedInDriverName) {
-        if (backBtn) backBtn.style.display = 'inline-block';
-        if (editSettingsCard) editSettingsCard.style.display = 'none';
+        if(backBtn) backBtn.style.display = 'inline-block';
+        if(editSettingsCard) editSettingsCard.style.display = 'none';
     } else {
-        if (backBtn) backBtn.style.display = 'none';
-        if (editSettingsCard) editSettingsCard.style.display = 'block';
+        if(backBtn) backBtn.style.display = 'none';
+        if(editSettingsCard) editSettingsCard.style.display = 'block';
         document.getElementById('my-edit-name').value = drv.name || '';
         document.getElementById('my-edit-phone').value = drv.phone || '';
         const titleSelect = document.getElementById('my-edit-title');
@@ -2693,7 +2536,7 @@ function previewProfileWallFiles(input) {
 
 function publishProfileWallPost() {
     const text = document.getElementById('profile-wall-text').value.trim();
-    if (!text && profileWallFilesArr.length === 0) return;
+    if(!text && profileWallFilesArr.length === 0) return;
     let activeTargetName = viewingProfileName || loggedInDriverName;
     db.collection('profileWalls').add({
         id: String(Date.now()), companyId: currentCompanyId, profileName: activeTargetName,
@@ -2708,7 +2551,7 @@ function publishProfileWallPost() {
 
 function loadAndRenderProfileWall(profileName) {
     const container = document.getElementById('profile-wall-posts-container');
-    if (!container) return;
+    if(!container) return;
     db.collection('profileWalls').where('profileName', '==', profileName).where('companyId', '==', currentCompanyId).limit(30).get().then(snap => {
         container.innerHTML = '';
         snap.forEach(doc => {
@@ -2725,7 +2568,7 @@ function loadAndRenderProfileWall(profileName) {
 function renderProfileDriverSearch() {
     const query = (document.getElementById('profile-driver-search-input')?.value || '').toLowerCase();
     const container = document.getElementById('profile-driver-search-results');
-    if (!container) return;
+    if(!container) return;
     container.innerHTML = '';
     (appData.drivers || []).filter(d => (d.name || '').toLowerCase().includes(query) || (d.phone || '').includes(query)).forEach(d => {
         let item = document.createElement('div');
@@ -2768,13 +2611,11 @@ async function registerNewDriverPublic() {
         let userCred = await auth.createUserWithEmailAndPassword(authEmail, authPass).catch(() => auth.signInWithEmailAndPassword(authEmail, authPass));
         let authUid = userCred.user ? userCred.user.uid : String(Date.now());
 
-        const newDrv = {
+        await db.collection('drivers').doc(authUid).set({
             id: authUid, companyId: currentCompanyId, companyName: 'أسطورة الطريق الرئيسية',
             name, phone, pin, role: 'سائق', title: 'سائق مستجد', status: 'متاح 🟢',
             subPlan: 'monthly', subStatus: 'active', subExpiry: new Date(Date.now() + 30*24*60*60*1000).toISOString().split('T')[0]
-        };
-        await db.collection('drivers').doc(authUid).set(newDrv);
-        appData.drivers = [newDrv, ...(appData.drivers || [])];
+        });
 
         closeDriverRegister();
         alert('تم تسجيل حساب السائق بنجاح! 🚀');
@@ -2813,12 +2654,10 @@ async function saveShipmentHandler(e) {
     if (!editId && paymentStatus === 'deferred') {
         let defId = String(Date.now() + 1);
         let due = new Date(); due.setDate(due.getDate() + 7);
-        const newDef = {
+        await db.collection('deferredInvoices').doc(defId).set({
             id: defId, companyId: currentCompanyId, invoiceId: `INV-${targetId}`, clientName: name, clientPhone: phone,
             totalAmount: price, paidAmount: 0, remainingAmount: price, dueDate: due.toISOString().split('T')[0], status: 'pending'
-        };
-        await db.collection('deferredInvoices').doc(defId).set(newDef);
-        appData.deferredInvoices = [newDef, ...(appData.deferredInvoices || [])];
+        });
     }
 
     document.getElementById('edit-shipment-id').value = '';
@@ -2868,7 +2707,7 @@ function renderDriverDropdownOptions() {
 
 function renderDriversMonitor() {
     const tbody = document.getElementById('drivers-monitor-list');
-    if (!tbody) return;
+    if(!tbody) return;
     tbody.innerHTML = '';
     (appData.drivers || []).forEach(d => {
         let optionsTitle = driverTitlesList.map(t => `<option value="${t}" ${d.title === t ? 'selected' : ''}>${t}</option>`).join('');
@@ -2894,7 +2733,7 @@ function updateDriverStatus(id, status) { db.collection('drivers').doc(String(id
 
 function renderDriversListTable() {
     const tbody = document.getElementById('drivers-list-table');
-    if (!tbody) return;
+    if(!tbody) return;
     tbody.innerHTML = '';
     (appData.drivers || []).forEach(d => {
         let tr = document.createElement('tr');
@@ -2908,7 +2747,7 @@ function renderDriversListTable() {
                 <option value="admin" ${d.role === 'admin' ? 'selected' : ''}>مدير (admin)</option>
             </select></td>
             <td>${escapeHTML(d.title || 'سائق')}</td>
-            <td><code>${escapeHTML(d.pin ? '••••••' : '****')}</code></td>
+            <td><code>${escapeHTML(d.pin || '****')}</code></td>
             <td><button type="button" class="btn-warning btn-sm" onclick="changeUserPinByAdmin('${escapeHTML(d.id)}')">🔑</button> <button type="button" class="btn-danger btn-sm" onclick="deleteDriverAccount('${escapeHTML(d.id)}')">🗑️</button></td>
         `;
         tbody.appendChild(tr);
@@ -2916,15 +2755,10 @@ function renderDriversListTable() {
 }
 
 function updateDriverRoleByAdmin(id, role) {
-    if (currentUserRole === 'admin') db.collection('drivers').doc(String(id)).set({ role }, { merge: true });
+    if(currentUserRole === 'admin') db.collection('drivers').doc(String(id)).set({ role }, { merge: true });
 }
 function deleteDriverAccount(id) {
-    if (currentUserRole === 'admin' && confirm('حذف الحساب نهائياً؟')) {
-        db.collection('drivers').doc(String(id)).delete().then(() => {
-            appData.drivers = (appData.drivers || []).filter(d => String(d.id) !== String(id));
-            renderDriversListTable();
-        });
-    }
+    if(currentUserRole === 'admin' && confirm('حذف الحساب نهائياً؟')) db.collection('drivers').doc(String(id)).delete();
 }
 
 async function saveNewDriverHandler(e) {
@@ -2939,14 +2773,11 @@ async function saveNewDriverHandler(e) {
     let userCred = await auth.createUserWithEmailAndPassword(authEmail, authPass).catch(() => auth.signInWithEmailAndPassword(authEmail, authPass));
     let authUid = userCred.user ? userCred.user.uid : String(Date.now());
 
-    const newDrv = {
+    await db.collection('drivers').doc(authUid).set({
         id: authUid, companyId: currentCompanyId, name, phone, pin, role,
         title: role === 'admin' ? 'مدير عام' : 'سائق معتمد', status: 'متاح 🟢'
-    };
-    await db.collection('drivers').doc(authUid).set(newDrv);
-    appData.drivers = [newDrv, ...(appData.drivers || [])];
+    });
     document.getElementById('driver-profile-form').reset();
-    renderDriversListTable();
     alert('تم إضافة الحساب بنجاح! 🚀');
 }
 
@@ -2969,13 +2800,10 @@ function savePublicPostHandler(e) {
     const title = document.getElementById('post-title').value.trim();
     const desc = document.getElementById('post-desc').value.trim();
     let newId = String(Date.now());
-    const newPost = {
+    db.collection('posts').doc(newId).set({
         id: newId, companyId: currentCompanyId, title, desc, media: [], author: loggedInDriverName, date: new Date().toLocaleString('ar-EG')
-    };
-    db.collection('posts').doc(newId).set(newPost).then(() => {
-        appData.posts = [newPost, ...(appData.posts || [])];
+    }).then(() => {
         document.getElementById('public-post-form').reset();
-        renderPublicPosts();
         alert('تم النشر بنجاح! 🚀');
     });
 }
@@ -2993,17 +2821,12 @@ function renderPublicPosts() {
 }
 
 function deletePublicPost(id) {
-    if (confirm('حذف المنشور؟')) {
-        db.collection('posts').doc(String(id)).delete().then(() => {
-            appData.posts = (appData.posts || []).filter(p => String(p.id) !== String(id));
-            renderPublicPosts();
-        });
-    }
+    if (confirm('حذف المنشور؟')) db.collection('posts').doc(String(id)).delete();
 }
 
 function renderChatAccountsList() {
     const container = document.getElementById('chat-accounts-list-container');
-    if (!container) return;
+    if(!container) return;
     const query = (document.getElementById('chat-search-input')?.value || '').toLowerCase();
     container.innerHTML = '';
     (appData.drivers || []).filter(d => d.name !== loggedInDriverName && (d.name || '').toLowerCase().includes(query)).forEach(acc => {
@@ -3025,19 +2848,19 @@ function selectChatRoom(targetName) {
 function sendChatMessage(e) {
     e.preventDefault();
     const input = document.getElementById('chat-input-text');
-    if (!input.value.trim()) return;
+    if(!input.value.trim()) return;
     let newId = String(Date.now());
     db.collection('chat').doc(newId).set({
         id: newId, companyId: currentCompanyId, sender: loggedInDriverName,
         target: currentChatTarget, text: input.value.trim(),
-        time: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })
+        time: new Date().toLocaleTimeString('ar-EG', {hour: '2-digit', minute:'2-digit'})
     });
     input.value = '';
 }
 
 function renderChatMessages() {
     const box = document.getElementById('chat-messages-list');
-    if (!box) return;
+    if(!box) return;
     box.innerHTML = '';
     (appData.chat || []).filter(m => currentChatTarget === 'general' ? (!m.target || m.target === 'general') : ((m.sender === loggedInDriverName && m.target === currentChatTarget) || (m.sender === currentChatTarget && m.target === loggedInDriverName))).forEach(m => {
         let div = document.createElement('div');
@@ -3050,11 +2873,11 @@ function renderChatMessages() {
 
 function renderChatNotificationsInbox() {
     const container = document.getElementById('chat-notifications-inbox');
-    if (!container) return;
+    if(!container) return;
     container.innerHTML = '';
     (appData.chat || []).filter(m => m.sender !== loggedInDriverName).slice(-6).reverse().forEach(m => {
         let div = document.createElement('div');
-        div.style.cssText = 'background:var(--bg); border:1px solid var(--border-color); padding:8px; border-radius:8px; font-size:10px; margin-bottom:6px;';
+        div.style.cssText = 'background:var(--bg); border:1px solid var(--border-color); padding:8px; border-radius:8px; font-size:10px;';
         div.innerHTML = `<strong>من: ${escapeHTML(m.sender)}</strong><p>${escapeHTML(m.text)}</p>`;
         container.appendChild(div);
     });
@@ -3062,37 +2885,32 @@ function renderChatNotificationsInbox() {
 
 function sendQuickChatMessageFromModal() {
     const input = document.getElementById('quick-notif-reply-text');
-    if (!input.value.trim()) return;
+    if(!input.value.trim()) return;
     let newId = String(Date.now());
     db.collection('chat').doc(newId).set({
         id: newId, companyId: currentCompanyId, sender: loggedInDriverName, target: 'general',
-        text: input.value.trim(), time: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })
+        text: input.value.trim(), time: new Date().toLocaleTimeString('ar-EG', {hour: '2-digit', minute:'2-digit'})
     }).then(() => { input.value = ''; closeModal('chatNotificationsModal'); });
 }
 
 function previewCommunityFiles(input) {
     communityFilesArr = [];
     const info = document.getElementById('community-files-preview-info');
-    if (input.files && input.files.length > 0 && info) info.innerText = `تم تحديد ${input.files.length} ملفات ✅`;
+    if(input.files && input.files.length > 0 && info) info.innerText = `تم تحديد ${input.files.length} ملفات ✅`;
 }
 
 function publishCommunityPost() {
     const text = document.getElementById('community-post-text').value.trim();
     if (!text) return;
     let newId = String(Date.now());
-    const post = {
+    db.collection('communityPosts').doc(newId).set({
         id: newId, companyId: currentCompanyId, author: loggedInDriverName, text, likes: 0, date: new Date().toLocaleString('ar-EG')
-    };
-    db.collection('communityPosts').doc(newId).set(post).then(() => {
-        appData.communityPosts = [post, ...(appData.communityPosts || [])];
-        document.getElementById('community-post-text').value = '';
-        renderCommunityPosts();
-    });
+    }).then(() => { document.getElementById('community-post-text').value = ''; renderCommunityPosts(); });
 }
 
 function renderCommunityPosts() {
     const container = document.getElementById('community-posts-container');
-    if (!container) return;
+    if(!container) return;
     container.innerHTML = '';
     (appData.communityPosts || []).forEach(p => {
         let card = document.createElement('div');
@@ -3106,38 +2924,25 @@ function showCommunityNotifications() { alert('لا توجد تنبيهات جد
 
 function saveCashHandler() {
     let newId = String(Date.now());
-    const entry = {
+    db.collection('treasury').doc(newId).set({
         id: newId, companyId: currentCompanyId, driverName: loggedInDriverName,
         type: document.getElementById('cash-type').value,
         amount: Number(document.getElementById('cash-amount').value),
         desc: document.getElementById('cash-desc').value.trim(),
         date: new Date().toLocaleString('ar-EG')
-    };
-    db.collection('treasury').doc(newId).set(entry).then(() => {
-        appData.treasury = [entry, ...(appData.treasury || [])];
-        document.getElementById('cash-form').reset();
-        renderTreasuryList();
-        render();
-        alert('تم تسجيل الحركة بالخزينة 💵');
-    });
+    }).then(() => { document.getElementById('cash-form').reset(); alert('تم تسجيل الحركة بالخزينة 💵'); });
 }
 
 function saveTruckHandler() {
     let newId = String(Date.now());
-    const truck = {
+    db.collection('trucks').doc(newId).set({
         id: newId, companyId: currentCompanyId,
         num: document.getElementById('truck-num').value.trim(),
         driver: document.getElementById('driver-name').value.trim(),
         km: Number(document.getElementById('truck-km').value),
         nextOil: Number(document.getElementById('truck-next-oil').value),
         expiry: document.getElementById('truck-expiry').value
-    };
-    db.collection('trucks').doc(newId).set(truck).then(() => {
-        appData.trucks = [truck, ...(appData.trucks || [])];
-        document.getElementById('truck-form').reset();
-        renderTrucksList();
-        alert('تم حفظ المركبة 🚚');
-    });
+    }).then(() => { document.getElementById('truck-form').reset(); alert('تم حفظ المركبة 🚚'); });
 }
 
 function saveDocHandler() {
@@ -3145,56 +2950,37 @@ function saveDocHandler() {
     const src = document.getElementById('doc-file').dataset.compressedSrc;
     if (!src) return;
     let newId = String(Date.now());
-    const docObj = { id: newId, companyId: currentCompanyId, title, src };
-    db.collection('docs').doc(newId).set(docObj).then(() => {
-        appData.docs = [docObj, ...(appData.docs || [])];
-        document.getElementById('doc-form').reset();
-        renderDocsList();
-    });
+    db.collection('docs').doc(newId).set({ id: newId, companyId: currentCompanyId, title, src }).then(() => document.getElementById('doc-form').reset());
 }
 
 function renderDocsList() {
     const container = document.getElementById('docs-list');
-    if (!container) return;
+    if(!container) return;
     container.innerHTML = '';
     (appData.docs || []).forEach(d => {
         let div = document.createElement('div');
-        div.style.cssText = 'display:flex; justify-content:space-between; align-items:center; background:var(--bg); padding:6px; border-radius:6px; font-size:10px; margin-bottom:4px;';
+        div.style.cssText = 'display:flex; justify-content:space-between; align-items:center; background:var(--bg); padding:6px; border-radius:6px; font-size:10px;';
         div.innerHTML = `<span>📄 ${escapeHTML(d.title)}</span><div><button type="button" class="btn-main btn-sm" onclick="viewMedia('${escapeHTML(d.src)}', 'image')">معاينة</button> <button type="button" class="btn-danger btn-sm" onclick="deleteDoc('${escapeHTML(d.id)}')">حذف</button></div>`;
         container.appendChild(div);
     });
 }
-function deleteDoc(id) {
-    if (confirm('حذف المستند؟')) {
-        db.collection('docs').doc(String(id)).delete().then(() => {
-            appData.docs = (appData.docs || []).filter(d => String(d.id) !== String(id));
-            renderDocsList();
-        });
-    }
-}
+function deleteDoc(id) { if(confirm('حذف المستند؟')) db.collection('docs').doc(String(id)).delete(); }
 
 function saveExpenseHandler() {
     let newId = String(Date.now());
-    const exp = {
+    db.collection('expenses').doc(newId).set({
         id: newId, companyId: currentCompanyId, driverName: loggedInDriverName,
         title: document.getElementById('exp-title').value.trim(),
         amount: Number(document.getElementById('exp-amount').value),
         date: new Date().toLocaleDateString('ar-EG')
-    };
-    db.collection('expenses').doc(newId).set(exp).then(() => {
-        appData.expenses = [exp, ...(appData.expenses || [])];
-        document.getElementById('expense-form').reset();
-        renderExpensesList();
-        render();
-        alert('تم تسجيل المصروف ⛽');
-    });
+    }).then(() => { document.getElementById('expense-form').reset(); alert('تم تسجيل المصروف ⛽'); });
 }
 
 function renderCRUDTable(forceSection) {
     const section = forceSection || document.getElementById('crud-section-select').value;
     const headersRow = document.getElementById('crud-table-headers');
     const tbody = document.getElementById('crud-table-body');
-    if (!headersRow || !tbody) return;
+    if(!headersRow || !tbody) return;
     headersRow.innerHTML = ''; tbody.innerHTML = '';
 
     if (section === 'shipments') {
@@ -3219,8 +3005,8 @@ function render() {
         renderDriverDropdownOptions();
         renderRSSTicker();
         checkFleetMaintenanceAlerts();
-
-        const isMaster = isVerifiedMasterAdmin();
+        
+        const isMaster = (loggedInDriverName === 'كرم عجاج');
         if (document.getElementById('add-company-btn-main')) document.getElementById('add-company-btn-main').style.display = isMaster ? 'block' : 'none';
         if (document.getElementById('header-companies-btn')) document.getElementById('header-companies-btn').style.display = isMaster ? 'inline-block' : 'none';
         if (document.getElementById('master-cash-requests-card')) document.getElementById('master-cash-requests-card').style.display = isMaster ? 'block' : 'none';
@@ -3232,24 +3018,24 @@ function render() {
         let totalCash = (appData.treasury || []).reduce((sum, t) => sum + (t.type === 'in' ? Number(t.amount) : -Number(t.amount)), 0);
         let totalDebts = (appData.deferredInvoices || []).reduce((sum, inv) => inv.status !== 'paid' ? sum + Number(inv.remainingAmount || 0) : sum, 0);
 
-        if (document.getElementById('stat-shipments')) document.getElementById('stat-shipments').innerText = shipments.length;
-        if (document.getElementById('stat-revenue')) document.getElementById('stat-revenue').innerText = `${totalRevenue} ج.م`;
-        if (document.getElementById('stat-net-profit')) document.getElementById('stat-net-profit').innerText = `${totalRevenue - totalExpenses} ج.م`;
-        if (document.getElementById('stat-cash')) document.getElementById('stat-cash').innerText = `${totalCash} ج.م`;
-        if (document.getElementById('stat-debts')) document.getElementById('stat-debts').innerText = `${totalDebts} ج.م`;
+        if(document.getElementById('stat-shipments')) document.getElementById('stat-shipments').innerText = shipments.length;
+        if(document.getElementById('stat-revenue')) document.getElementById('stat-revenue').innerText = `${totalRevenue} ج.م`;
+        if(document.getElementById('stat-net-profit')) document.getElementById('stat-net-profit').innerText = `${totalRevenue - totalExpenses} ج.م`;
+        if(document.getElementById('stat-cash')) document.getElementById('stat-cash').innerText = `${totalCash} ج.م`;
+        if(document.getElementById('stat-debts')) document.getElementById('stat-debts').innerText = `${totalDebts} ج.م`;
 
         const list = document.getElementById('shipments-list');
         if (list) {
             list.innerHTML = '';
             const query = (document.getElementById('global-search')?.value || '').toLowerCase();
             shipments.filter(s => {
-                const match = (s.name || '').toLowerCase().includes(query) || (s.item || '').toLowerCase().includes(query) || (s.address || '').toLowerCase().includes(query);
+                const match = (s.name || '').toLowerCase().includes(query) || (s.item || '').toLowerCase().includes(query);
                 return currentUserRole === 'driver' ? (match && s.assignedDriver === loggedInDriverName) : match;
             }).forEach(s => {
                 let net = Number(s.price || 0) - Number(s.fuelCost || 0) - Number(s.extraCost || 0);
                 let tr = document.createElement('tr');
                 tr.innerHTML = `
-                    <td><strong>${escapeHTML(s.name)}</strong><br><small style="opacity:0.7;">${escapeHTML(s.address || '')}</small></td>
+                    <td><strong>${escapeHTML(s.name)}</strong></td>
                     <td>${escapeHTML(s.item)}</td>
                     <td>${escapeHTML(s.assignedDriver || 'غير محدد')}</td>
                     <td>${s.price} ج.م</td>
@@ -3260,8 +3046,8 @@ function render() {
                         <option value="مكتملة" ${s.status === 'مكتملة' ? 'selected' : ''}>مكتملة</option>
                     </select></td>
                     <td>
-                        <button type="button" class="btn-main btn-sm" onclick="showQR('${escapeHTML(s.id)}')" title="رمز QR للتتبع">📱 QR</button>
-                        <button type="button" class="btn-success btn-sm" onclick="shareTrackingLinkWhatsApp('${escapeHTML(s.id)}')" title="إرسال رابط التتبع للعميل">📍 تتبع</button>
+                        <button type="button" class="btn-main btn-sm" onclick="showQR('${escapeHTML(s.id)}')">📱 QR</button>
+                        <button type="button" class="btn-success btn-sm" onclick="shareTrackingLinkWhatsApp('${escapeHTML(s.id)}')" title="مشاركة رابط التتبع">📍 تتبع</button>
                         <button type="button" class="btn-purple btn-sm" onclick="exportThermalReceipt88mm('${escapeHTML(s.id)}')" title="إيصال حراري 88mm">🧾 88mm</button>
                         <button type="button" class="btn-warning btn-sm" onclick="editShipment('${escapeHTML(s.id)}')">✏️</button>
                         ${currentUserRole === 'admin' ? `<button type="button" class="btn-danger btn-sm" onclick="deleteShipment('${escapeHTML(s.id)}')">🗑️</button>` : ''}
@@ -3271,7 +3057,6 @@ function render() {
             });
         }
         renderDocsList();
-        notifyNa2laBotSync();
     } catch (err) { console.error(err); }
 }
 
@@ -3290,7 +3075,6 @@ function updateInvoiceDropdown() {
     renderSelectedInvoice();
 }
 
-// إظهار صورة الشحنة وتوقيع العميل داخل الفاتورة الرسمية
 function renderSelectedInvoice() {
     const id = document.getElementById('invoice-select')?.value;
     const s = (appData.shipments || []).find(item => String(item.id) === String(id));
@@ -3385,3 +3169,22 @@ function notifyNa2laBotSync() {
         window.syncPlatformUserData();
     }
 }
+
+// ربط تلقائي بدوال الدخول والخروج والتحديث في app.js
+const _origFinishLogin = finishSuccessfulLogin;
+finishSuccessfulLogin = function() {
+    _origFinishLogin.apply(this, arguments);
+    notifyNa2laBotSync();
+};
+
+const _origLockSystem = lockSystem;
+lockSystem = function() {
+    _origLockSystem.apply(this, arguments);
+    notifyNa2laBotSync();
+};
+
+const _origRender = render;
+render = function() {
+    _origRender.apply(this, arguments);
+    notifyNa2laBotSync();
+};
